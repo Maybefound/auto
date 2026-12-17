@@ -228,7 +228,7 @@ function renderSettings() {
   $('#sUiScale').value = c.uiScale || 0;
   $('#sUiScaleHint').textContent = `自动值 ${autoScale().toFixed(2)} · 0 = 自动，可手动 0.8～1.4`;
   $('#sNotifyEnabled').checked = c.notifyEnabled !== false;
-  $('#sNotifyDetail').checked = c.notifyDetail !== false;
+  $('#sNotifyFailOnly').checked = c.notifyFailOnly !== false;
   $('#sNotifySummary').checked = c.notifySummary !== false;
   $('#sGroupInfo').textContent = groupCountText();
 }
@@ -510,7 +510,7 @@ const settingMap = {
   sEnterRoomBeforeRefresh: ['enterRoomBeforeRefresh', 'checked'],
   sRefreshBadge: ['refreshBadgeLevel', 'checked'],
   sNotifyEnabled: ['notifyEnabled', 'checked'],
-  sNotifyDetail: ['notifyDetail', 'checked'],
+  sNotifyFailOnly: ['notifyFailOnly', 'checked'],
   sNotifySummary: ['notifySummary', 'checked'],
   sUiScale: ['uiScale', 'value', Number]
 };
@@ -632,6 +632,11 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.13', d: '2026-12-18', items: [
+    '系统通知合并：取消每位主播的「赠送成功」逐条弹窗，成功明细统一写进任务结束的那条汇总通知',
+    '有失败时仍单独发一条通知（含房间号与失败原因），可在设置页用「有失败时单独通知」关闭',
+    '汇总通知补充「成功明细：主播名 ×根、…」；通知测试文案与本地问卷同步更新'
+  ] },
   { v: '0.8.12', d: '2026-12-18', items: [
     '取消 00:05 独立定时领取与启动补领，改为「每次流程前领取」：自动赠送、手动一键赠送、各类检测流程前都先进房领礼包',
     '进房不再按天去重 / 冷却 / 每日次数上限，每次流程都真正进房一次（斗鱼礼包每日只发一次，重复进房不会重复领取）',

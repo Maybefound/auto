@@ -29,8 +29,8 @@ const DEFAULT_CFG = {
   uiScale: 0,               // 0 = 按屏幕分辨率自动；否则 0.8~1.4 手动缩放
   defaultCount: 1,
   notifyEnabled: true,      // 系统通知总开关
-  notifyDetail: true,       // 逐条通知每位主播的成功/失败结果
-  notifySummary: true,      // 任务结束发汇总通知
+  notifyFailOnly: true,     // 有失败时单独发一条通知（成功不再逐条弹）
+  notifySummary: true,      // 任务结束发汇总通知（含成功明细）
   selected: {}, // rid -> 数量（'all' 表示该主播全部荧光棒）
   locked: {},   // rid -> true，锁定后数量不受全选/清空影响
   pinned: {},   // rid -> 置顶序号（越小越靠前，同时决定赠送优先顺序）
@@ -56,19 +56,19 @@ function msgOf(j) { return (j && (j.msg || j.message)) || ''; }
 function broadcast(m) { chrome.runtime.sendMessage(m).catch(() => {}); }
 
 /* ---------- 系统通知 ---------- */
-// kind: 'detail' 逐条结果 / 'summary' 任务汇总
+// kind: 'summary' 任务汇总（含成功明细）/ 'fail' 单个失败 / 'notice' 其它一次性提示
 async function sysNotify(kind, title, message) {
   try {
     const cfg = await getCfg();
     if (cfg.notifyEnabled === false) return;
-    if (kind === 'detail' && cfg.notifyDetail === false) return;
     if (kind === 'summary' && cfg.notifySummary === false) return;
+    if (kind === 'fail' && cfg.notifyFailOnly === false) return;
     const id = `dy-ygb-${kind}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     await chrome.notifications.create(id, {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/128.png'),
       title: '斗鱼荧光棒 · ' + title,
-      message: String(message == null ? '' : message).slice(0, 200),
+      message: String(message == null ? '' : message).slice(0, kind === 'summary' ? 320 : 200),
       priority: kind === 'summary' ? 1 : 0
     });
   } catch (e) { /* 系统/浏览器未授予通知权限时不影响赠送流程 */ }
@@ -497,13 +497,14 @@ async function runDonate(mode) {
     .filter(([, n]) => n === 'all' || +n > 0);
   if (!selected.length) {
     await addLog('warn', '未勾选任何主播');
-    await sysNotify('detail', '赠送未开始', '未勾选任何主播，请先勾选并填写数量');
+    await sysNotify('notice', '赠送未开始', '未勾选任何主播，请先勾选并填写数量');
     return { error: '请先勾选主播并填写数量' };
   }
   running = true;
   await chrome.storage.local.set({ abort: false });
   const hosts = await getHosts();
   let done = 0, sent = 0, failed = 0, skipped = 0;
+  const okList = [];   // 成功明细，合并进任务结束的汇总通知
   const total = selected.length;
   await setProgress({ running: true, mode, done: 0, total, sent: 0, failed: 0, skipped: 0, msg: '开始执行' });
   await addLog('info', `开始${mode === 'auto' ? '自动' : '手动'}赠送，共 ${total} 位主播${cfg.refreshBeforeDonate ? '（赠送前自动刷新背包礼物）' : ''}`);
@@ -552,8 +553,8 @@ async function runDonate(mode) {
                   glow: Math.max(0, b.glow - count)
                 });
               }
+              okList.push(`${name} ${count}根`);
               await addLog('ok', `${name}(${rid})：成功赠送 ${count} 根荧光棒（propId ${b.glowId || PROP_ID}）`);
-              await sysNotify('detail', `${name} 赠送成功`, `送出 ${count} 根荧光棒（房间 ${rid}）`);
               // 每次赠送成功后刷新粉丝牌等级
               if (cfg.refreshBadgeLevel !== false) {
                 try {
@@ -564,7 +565,7 @@ async function runDonate(mode) {
             } else {
               failed++;
               await addLog('error', `${name}(${rid})：赠送失败 - ${last}`);
-              await sysNotify('detail', `${name} 赠送失败`, `房间 ${rid}：${last}`);
+              await sysNotify('fail', `${name} 赠送失败`, `房间 ${rid}：${last}`);
             }
           }
         }
@@ -572,7 +573,7 @@ async function runDonate(mode) {
         failed++;
         const why = e.message || String(e);
         await addLog('error', `${name}(${rid})：异常 - ${why}`);
-        await sysNotify('detail', `${name} 赠送失败`, `房间 ${rid}：${why}`);
+        await sysNotify('fail', `${name} 赠送失败`, `房间 ${rid}：${why}`);
       }
       done++;
       await setProgress({ running: true, mode, done, total, sent, failed, skipped, msg: `${name} 完成` });
@@ -593,7 +594,8 @@ async function runDonate(mode) {
     await setProgress({ running: false, mode, done, total, sent, failed, skipped, msg: '执行完毕' });
     const summary = `执行完毕：成功 ${sent} 根，失败 ${failed} 位，跳过 ${skipped} 位`;
     await addLog('info', summary);
-    await sysNotify('summary', failed ? '执行完毕（有失败）' : '执行完毕', summary);
+    const detail = okList.length ? `\n成功明细：${okList.join('、')}` : '';
+    await sysNotify('summary', failed ? '执行完毕（有失败）' : '执行完毕', summary + detail);
     if (activeTab && activeTab.created && cfg2.closeTabAfter) {
       try { await chrome.tabs.remove(activeTab.tabId); } catch (e) {}
       activeTab = null;
@@ -839,7 +841,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             title: '斗鱼荧光棒 · 通知测试',
             message: cfg.notifyEnabled === false
               ? '系统通知总开关当前是关闭的，请在设置里开启'
-              : '系统通知已开启，赠送成功 / 失败与汇总会在这里提示',
+              : '系统通知已开启：任务结束发一条汇总（含成功明细），有失败再单独提示',
             priority: 0
           });
           return { ok: true, enabled: cfg.notifyEnabled !== false };
