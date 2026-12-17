@@ -86,8 +86,8 @@ body {
 .cnt { width: calc(46px * var(--s)); padding: calc(4px * var(--s)) calc(4px * var(--s)); text-align: center; background: var(--bg3); border: calc(1px * var(--s)) solid var(--line); color: var(--txt); border-radius: calc(5px * var(--s)); font-size: calc(11px * var(--s)); outline: none; }
 .cnt:focus { border-color: var(--accent); }
 .cnt:disabled { opacity: .55; }
-.allbtn { padding: calc(4px * var(--s)) calc(5px * var(--s)); font-size: calc(10px * var(--s)); background: transparent; border: calc(1px * var(--s)) solid var(--line); color: var(--dim); border-radius: calc(5px * var(--s)); cursor: pointer; }
-.allbtn.on { color: #fff; background: var(--accent); border-color: var(--accent); }
+.allbtn, .restbtn { padding: calc(4px * var(--s)) calc(4px * var(--s)); font-size: calc(10px * var(--s)); background: transparent; border: calc(1px * var(--s)) solid var(--line); color: var(--dim); border-radius: calc(5px * var(--s)); cursor: pointer; white-space: nowrap; }
+.allbtn.on, .restbtn.on { color: #fff; background: var(--accent); border-color: var(--accent); }
 
 .foot { border-top: calc(1px * var(--s)) solid var(--line); padding: calc(6px * var(--s)) calc(10px * var(--s)) calc(7px * var(--s)); background: var(--bg2); }
 .mode-row { display: flex; align-items: center; gap: calc(12px * var(--s)); font-size: calc(11px * var(--s)); margin-bottom: calc(4px * var(--s)); }

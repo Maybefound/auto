@@ -31,7 +31,7 @@ const DEFAULT_CFG = {
   notifyEnabled: true,      // 系统通知总开关
   notifyFailOnly: true,     // 有失败时单独发一条通知（成功不再逐条弹）
   notifySummary: true,      // 任务结束发汇总通知（含成功明细）
-  selected: {}, // rid -> 数量（'all' 表示该主播全部荧光棒）
+  selected: {}, // rid -> 数量（'all' 全部荧光棒；'rest' 剩余全部荧光棒，强制最后送）
   locked: {},   // rid -> true，锁定后数量不受全选/清空影响
   pinned: {},   // rid -> 置顶序号（越小越靠前，同时决定赠送优先顺序）
   groups: [],       // 分组名列表
@@ -494,7 +494,9 @@ async function runDonate(mode) {
   const cfg = await getCfg();
   const selected = pinSort(cfg, Object.keys(cfg.selected || {}))
     .map(rid => [rid, cfg.selected[rid]])
-    .filter(([, n]) => n === 'all' || +n > 0);
+    .filter(([, n]) => n === 'all' || n === 'rest' || +n > 0)
+    // 「剩余全部」主播强制排到最后：先扣完固定数量 / 全部，再把余下额度全给它
+    .sort((a, b) => (a[1] === 'rest' ? 1 : 0) - (b[1] === 'rest' ? 1 : 0));
   if (!selected.length) {
     await addLog('warn', '未勾选任何主播');
     await sysNotify('notice', '赠送未开始', '未勾选任何主播，请先勾选并填写数量');
@@ -507,7 +509,8 @@ async function runDonate(mode) {
   const okList = [];   // 成功明细，合并进任务结束的汇总通知
   const total = selected.length;
   await setProgress({ running: true, mode, done: 0, total, sent: 0, failed: 0, skipped: 0, msg: '开始执行' });
-  await addLog('info', `开始${mode === 'auto' ? '自动' : '手动'}赠送，共 ${total} 位主播${cfg.refreshBeforeDonate ? '（赠送前自动刷新背包礼物）' : ''}`);
+  const restCount = selected.filter(([, n]) => n === 'rest').length;
+  await addLog('info', `开始${mode === 'auto' ? '自动' : '手动'}赠送，共 ${total} 位主播${cfg.refreshBeforeDonate ? '（赠送前自动刷新背包礼物）' : ''}${restCount ? `（${restCount} 位设为「剩余全部」，排最后送）` : ''}`);
 
   try {
     for (const [rid, wants] of selected) {
@@ -525,7 +528,8 @@ async function runDonate(mode) {
           skipped++;
           await addLog('warn', `${name}(${rid})：无可用荧光棒/无粉丝牌，跳过`);
         } else {
-          const count = wants === 'all' ? b.glow : Math.min(+wants, b.glow);
+          // 'rest' 与 'all' 都取当前查到的额度；因 rest 被排到最后，此时即为前面送完后的剩余额度
+          const count = (wants === 'all' || wants === 'rest') ? b.glow : Math.min(+wants, b.glow);
           if (count <= 0) {
             skipped++;
             await addLog('warn', `${name}(${rid})：荧光棒不足，跳过`);
@@ -554,7 +558,7 @@ async function runDonate(mode) {
                 });
               }
               okList.push(`${name} ${count}根`);
-              await addLog('ok', `${name}(${rid})：成功赠送 ${count} 根荧光棒（propId ${b.glowId || PROP_ID}）`);
+              await addLog('ok', `${name}(${rid})：成功赠送 ${count} 根荧光棒${wants === 'rest' ? '（剩余全部）' : ''}（propId ${b.glowId || PROP_ID}）`);
               // 每次赠送成功后刷新粉丝牌等级
               if (cfg.refreshBadgeLevel !== false) {
                 try {
@@ -653,7 +657,7 @@ async function autoCheck(source, force, quiet) {
   }
   if (scheduled) await chrome.storage.local.set({ lastAutoCheck: Date.now() });
   const cfg = await getCfg();
-  const ids = pinSort(cfg, Object.keys(cfg.selected || {}).filter(rid => cfg.selected[rid] === 'all' || +cfg.selected[rid] > 0));
+  const ids = pinSort(cfg, Object.keys(cfg.selected || {}).filter(rid => cfg.selected[rid] === 'all' || cfg.selected[rid] === 'rest' || +cfg.selected[rid] > 0));
   if (!ids.length) { await addLog('warn', `[${source}] 未勾选主播，跳过自动检测`); return { skipped: '未勾选主播' }; }
   // 不再按「今日已赠送」去重：额度到账随时可以再自动送一次
   if (quiet) {

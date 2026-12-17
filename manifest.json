@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "斗鱼荧光棒一键赠送",
-  "version": "0.8.13",
+  "version": "0.8.14",
   "description": "在关注主播中勾选指定主播，按自定义数量一键或定时自动赠送粉丝荧光棒",
   "permissions": [
     "storage",

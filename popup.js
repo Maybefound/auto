@@ -95,7 +95,8 @@ function summaryData() {
   const ids = Object.keys(sel);
   let expect = 0, unknown = 0;
   for (const rid of ids) {
-    if (sel[rid] === 'all') {
+    if (sel[rid] === 'all' || sel[rid] === 'rest') {
+      if (sel[rid] === 'rest') { unknown++; continue; } // 剩余额度取决于前面主播送了多少
       const h = state.hosts.find(x => x.rid === rid);
       if (h && h.glow != null) expect += +h.glow; else unknown++;
     } else expect += +sel[rid] || 0;
@@ -105,7 +106,7 @@ function summaryData() {
 function renderSummary() {
   const s = summaryData();
   const p = Object.keys(state.cfg.pinned || {}).length;
-  $('#summary').textContent = `已选 ${s.count} 位 · 预计 ${s.expect} 根${s.unknown ? '（含全部额度 ' + s.unknown + ' 位）' : ''}${p ? ' · 已置顶 ' + p + ' 位' : ''}`;
+  $('#summary').textContent = `已选 ${s.count} 位 · 预计 ${s.expect} 根${s.unknown ? '（含全部/剩余额度 ' + s.unknown + ' 位）' : ''}${p ? ' · 已置顶 ' + p + ' 位' : ''}`;
   const btn = $('#btnUnpinAll');
   btn.hidden = !p;
   btn.textContent = `取消全部置顶 (${p})`;
@@ -131,7 +132,9 @@ function renderHosts() {
   box.innerHTML = list.map(h => {
     const on = sel[h.rid] !== undefined;
     const all = sel[h.rid] === 'all';
-    const val = all ? '' : (on ? sel[h.rid] : state.cfg.defaultCount || 1);
+    const rest = sel[h.rid] === 'rest';
+    const mode = all || rest;   // 数量改为模式值，输入框禁用
+    const val = mode ? '' : (on ? sel[h.rid] : state.cfg.defaultCount || 1);
     const avatarInner = h.avatar
       ? `<img class="avatar" src="${esc(h.avatar)}" referrerpolicy="no-referrer">`
       : '<span class="avatar ph">?</span>';
@@ -146,8 +149,9 @@ function renderHosts() {
         <div class="hmeta"><span class="hmeta-txt"><i class="dot ${h.live ? 'live' : ''}"></i>${h.live ? '直播中' : '未开播'} · ${h.rid}<span class="glow">${h.glow == null ? '' : '棒 ' + h.glow}</span></span><span class="mini-link bp-link" data-rid="${h.rid}">背包</span><span class="mini-link lock-link ${locked[h.rid] ? 'on' : ''}" data-rid="${h.rid}">${locked[h.rid] ? '已锁定' : '锁定'}</span><span class="mini-link pin-link ${isPin ? 'on' : ''}" data-rid="${h.rid}" title="${isPin ? '取消置顶' : '置顶到列表顶部（并优先赠送）'}">${isPin ? '取消顶' : '置顶'}</span><span class="mini-link edit-link" data-rid="${h.rid}" title="设置分组与备注">编辑</span></div>
       </div>
       <div class="hright">
-        <input class="cnt" type="number" min="1" max="999" value="${val}" placeholder="全部" ${on && !all ? '' : 'disabled'}>
+        <input class="cnt" type="number" min="1" max="999" value="${val}" placeholder="全部" ${on && !mode ? '' : 'disabled'}>
         <button class="allbtn ${all ? 'on' : ''}" title="送出该主播全部荧光棒">全部</button>
+        <button class="restbtn ${rest ? 'on' : ''}" title="赠送剩余全部荧光棒：前面主播送完后，把剩余额度全给该主播，且该主播排最后送">余量</button>
       </div>
     </div>`;
   }).join('');
@@ -281,15 +285,19 @@ $('#hostList').addEventListener('click', async e => {
     inp.disabled = !e.target.checked;
     if (e.target.checked) inp.value = sel[rid];
     row.querySelector('.allbtn').classList.remove('on');
+    row.querySelector('.restbtn').classList.remove('on');
     renderSummary(); renderHint();
-  } else if (e.target.classList.contains('allbtn')) {
+  } else if (e.target.classList.contains('allbtn') || e.target.classList.contains('restbtn')) {
+    const isRest = e.target.classList.contains('restbtn');
+    const key = isRest ? 'rest' : 'all';
     const btn = e.target, inp = row.querySelector('.cnt');
-    if (sel[rid] === 'all') {
+    const other = row.querySelector(isRest ? '.allbtn' : '.restbtn');
+    if (sel[rid] === key) {
       sel[rid] = +state.cfg.defaultCount || 1;
       btn.classList.remove('on'); inp.disabled = false; inp.value = sel[rid];
     } else {
-      sel[rid] = 'all';
-      btn.classList.add('on'); inp.disabled = true; inp.value = '';
+      sel[rid] = key;
+      btn.classList.add('on'); other.classList.remove('on'); inp.disabled = true; inp.value = '';
       row.querySelector('.hcheck').checked = true;
       row.classList.add('checked');
     }
@@ -632,6 +640,11 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.14', d: '2026-12-18', items: [
+    '数量新增「余量」选项：前面主播按设定数量送完后，把背包剩余全部荧光棒送给该主播',
+    '设为「余量」的主播强制排到赠送顺序最后，不受置顶影响；多个「余量」按原相对顺序，第一个拿到剩余额度',
+    '开始日志标注余量位数，成功日志标注「剩余全部」；预计数量把余量计为不定，汇总行显示「含全部/剩余额度 N 位」'
+  ] },
   { v: '0.8.13', d: '2026-12-18', items: [
     '系统通知合并：取消每位主播的「赠送成功」逐条弹窗，成功明细统一写进任务结束的那条汇总通知',
     '有失败时仍单独发一条通知（含房间号与失败原因），可在设置页用「有失败时单独通知」关闭',
