@@ -61,11 +61,14 @@
   </div>
   <div class="summary" id="bpSummary">选择房间后刷新</div>
   <div class="list" id="bpList"><div class="empty">点击「刷新背包礼物」查看该房间可送的背包礼物</div></div>
-  <div class="hint pad bp-note"><span>刷新背包/赠送前会自动进入有粉丝牌的直播间领取当日荧光棒；自动探测 v5 / v1 接口，诊断与额度探针可排查异常。</span><button id="btnDiagnoseBackpack" class="btn ghost">诊断接口</button><button id="btnProbeDonate" class="btn ghost">额度探针</button></div>
+  <div class="hint pad bp-note"><span>每天 00:05 自动进房领取当日荧光棒，刷新/赠送前也会先领一次；自动探测 v5 / v1 接口，诊断与额度探针可排查异常。</span><button id="btnDiagnoseBackpack" class="btn ghost">诊断接口</button><button id="btnProbeDonate" class="btn ghost">额度探针</button></div>
 </section>
 
 <section id="tab-settings" class="tab">
   <div class="settings">
+    <div class="group-title">每日礼包</div>
+    <label class="row"><span>每天 00:05 自动领取粉丝礼包<small>自动进入有粉丝牌的直播间触发发放，与自动赠送开关独立；关机错过则启动 Chrome 时补领</small></span><input type="checkbox" id="sAutoClaim" class="switch"></label>
+    <div class="row"><span>上次领取<small id="sLastClaim">无</small></span></div>
     <div class="group-title">自动赠送</div>
     <label class="row"><span>启用每日自动赠送<small>按当前勾选与数量执行，额度到账即送，不限每天一次</small></span><input type="checkbox" id="sAutoEnabled" class="switch"></label>
     <label class="row"><span>每日执行时间</span><input type="text" inputmode="numeric" id="sAutoTime" class="field" placeholder="09:00" title="点击选择时间，也可直接输入"></label>

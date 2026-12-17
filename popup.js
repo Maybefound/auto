@@ -215,6 +215,8 @@ function renderSettings() {
   $('#sAutoOnStartup').checked = !!c.autoOnStartup;
   $('#sAutoRetry').checked = c.autoRetryEnabled !== false;
   $('#sRunWhenNoGlow').checked = c.runWhenNoGlow !== false;
+  $('#sAutoClaim').checked = c.autoClaimEnabled !== false;
+  $('#sLastClaim').textContent = state.lastClaimDate || '无';
   $('#sLastCheck').textContent = state.lastAutoCheck ? new Date(state.lastAutoCheck).toLocaleString('zh-CN', { hour12: false }) : '无';
   $('#sInterval').value = c.intervalMs;
   $('#sRetry').value = c.retry;
@@ -502,6 +504,7 @@ const settingMap = {
   sAutoOnPageOpen: ['autoOnPageOpen', 'checked'], sAutoOnStartup: ['autoOnStartup', 'checked'],
   sAutoRetry: ['autoRetryEnabled', 'checked'],
   sRunWhenNoGlow: ['runWhenNoGlow', 'checked'],
+  sAutoClaim: ['autoClaimEnabled', 'checked'],
   sInterval: ['intervalMs', 'value', Number],
   sRetry: ['retry', 'value', Number], sOnlyBadge: ['onlyWithBadge', 'checked'],
   sDefaultCount: ['defaultCount', 'value', Number], sCloseTab: ['closeTabAfter', 'checked'],
@@ -632,6 +635,12 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.11', d: '2026-12-18', items: [
+    '新增每天 00:05 自动领取粉丝礼包：独立定时唤醒，无需打开插件或自动赠送开关；关机错过则启动 Chrome 时补领',
+    '斗鱼没有 HTTP 领取接口，礼包由服务端在进房（WebSocket 登录）时发放，插件用后台标签页完成这一动作后自动关标签',
+    '领取闭环：未到账时随 30 分钟自动重试再次进房领取（冷却 30 分钟、每日最多 3 次），查到额度即当天锁定不再进房',
+    '设置页新增「每天 00:05 自动领取粉丝礼包」开关与「上次领取」日期'
+  ] },
   { v: '0.8.10', d: '2026-12-18', items: [
     '把「进入有粉丝牌的直播间领礼包」并入刷新流程：刷新背包礼物 / 刷新全部 / 查荧光棒 / 一键赠送 / 自动检测前统一先进房再查询',
     '自动流程按日期去重（每天只进房一次），手动刷新则立即进房；设置页新增开关可关闭该前置',

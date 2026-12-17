@@ -10,6 +10,8 @@ const BADGE_API = '/member/cp/getFansBadgeList';
 const PROP_ID = 268;
 const ALARM = 'dy-ygb-auto';
 const ALARM_RETRY = 'dy-ygb-auto-retry';
+const ALARM_CLAIM = 'dy-ygb-claim'; // 每日礼包自动领取，独立于自动赠送开关
+const CLAIM_TIME = '00:05';         // 0 点后发放延迟，5 分进房触发领取
 const RETRY_MIN = 30;      // 额度未到账时的自动重试间隔（分钟）
 
 const DEFAULT_CFG = {
@@ -18,6 +20,7 @@ const DEFAULT_CFG = {
   autoOnPageOpen: false,
   autoOnStartup: true,
   autoRetryEnabled: true, // 额度未到账时每 30 分钟自动重试，直到送出为止（不再限制每天一次）
+  autoClaimEnabled: true,   // 每天 00:05 自动进房领取当日粉丝礼包（与自动赠送开关独立）
   runWhenNoGlow: true,  // 自动检测时即使无荧光棒也执行一次完整流程，输出与手动相同的逐条结果与汇总
   intervalMs: 1200,
   retry: 1,
@@ -357,6 +360,8 @@ async function updateGlow(rid, glow) {
   const hosts = await getHosts();
   const i = hosts.findIndex(h => h.rid === rid);
   if (i >= 0) { hosts[i].glow = glow; await setHosts(hosts); }
+  // 任何流程查到额度即锁定「今日礼包已到账」，后续自动检测不再重复进房领取
+  if (+glow > 0) await chrome.storage.local.set({ claimOkDate: today() });
 }
 // 依次探测 v5 / v1：v5 命中额度即返回；v5 为空时再看 v1 是否有数据
 async function queryGlow(rid) {
@@ -453,8 +458,15 @@ async function enterBadgeRoom(force) {
   const top = await pickBadgeRoom();
   if (!top) return { error: '关注列表为空，请先刷新关注' };
   const rid = top.rid;
-  const r = await chrome.storage.local.get('lastClaimDate');
-  if (!force && r.lastClaimDate === today()) return { skipped: '今日已进房触发领取', rid };
+  const t = today();
+  const s = await chrome.storage.local.get(['claimOkDate', 'claimTryDate', 'claimTryCount', 'lastClaimTryAt']);
+  const cnt = s.claimTryDate === t ? (s.claimTryCount || 0) : 0;
+  // 已到账就不再进房；未到账时允许随 30 分钟重试再领（冷却 30 分钟、每日最多 3 次）
+  if (!force) {
+    if (s.claimOkDate === t) return { skipped: '今日礼包已到账', rid };
+    if (cnt >= 3) return { skipped: '今日进房已达 3 次上限', rid };
+    if (s.lastClaimTryAt && Date.now() - s.lastClaimTryAt < RETRY_MIN * 60000) return { skipped: '领取冷却中（30 分钟）', rid };
+  }
   let tab = null;
   try {
     tab = await chrome.tabs.create({ url: `${BASE}/${rid}`, active: false });
@@ -463,8 +475,10 @@ async function enterBadgeRoom(force) {
       try { if ((await chrome.tabs.get(tab.id)).status === 'complete') break; } catch (e) { break; }
     }
     await sleep(4000); // 等页面进房逻辑上报、礼包发放到背包
-    await chrome.storage.local.set({ lastClaimDate: today() });
-    await addLog('ok', `[每日礼包] 已进入直播间 ${rid}（粉丝牌 ${top.badgeLevel || '?'} 级）触发发放`);
+    await chrome.storage.local.set({
+      lastClaimDate: t, lastClaimTryAt: Date.now(), claimTryDate: t, claimTryCount: cnt + 1
+    });
+    await addLog('ok', `[每日礼包] 已进入直播间 ${rid}（粉丝牌 ${top.badgeLevel || '?'} 级）触发发放${force ? '' : `，当日第 ${cnt + 1} 次尝试`}`);
   } finally {
     if (tab) { try { await chrome.tabs.remove(tab.id); } catch (e) {} }
   }
@@ -484,7 +498,7 @@ async function claimDailyGift(force) {
   const b = await queryGlow(rid);
   await updateGlow(rid, b.glow);
   await cacheBackpack(rid, b);
-  await addLog(b.glow > 0 ? 'ok' : 'warn', `[每日礼包] ${e.skipped ? '今日已进房，' : '进房后'}查询：荧光棒 ${b.glow} 根，${b.items.length} 种礼物`);
+  await addLog(b.glow > 0 ? 'ok' : 'warn', `[每日礼包] ${e.skipped ? '今日已进房，' : '进房后'}查询：荧光棒 ${b.glow} 根，${b.items.length} 种礼物${b.glow > 0 ? '，已到账' : '（未到账，30 分钟后随自动重试再次领取）'}`);
   return { rid, glow: b.glow, kinds: b.items.length, badgeLevel: e.badgeLevel };
 }
 
@@ -620,6 +634,19 @@ async function scheduleAlarm() {
   await scheduleRetry();
   await addLog('info', `自动赠送已开启，每日 ${cfg.autoTime} 执行，额度未到账时每 ${RETRY_MIN} 分钟重试`);
 }
+/* 每日礼包自动领取：不依赖自动赠送开关，也不需要用户打开插件/关注页。
+   斗鱼没有 HTTP 领取接口，礼包由服务端在账号进房（WebSocket loginreq）时发放，
+   所以这里定时打开一次直播间标签，让页面自己完成进房逻辑。 */
+async function scheduleClaimAlarm() {
+  await chrome.alarms.clear(ALARM_CLAIM);
+  const cfg = await getCfg();
+  if (cfg.autoClaimEnabled === false) return;
+  const parts = CLAIM_TIME.split(':');
+  const d = new Date();
+  d.setHours(+parts[0] || 0, +parts[1] || 5, 0, 0);
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+  await chrome.alarms.create(ALARM_CLAIM, { when: d.getTime(), periodInMinutes: 1440 });
+}
 /* 额度未到账时的短周期重试：直到真正送出过为止，不再限制每天一次 */
 async function scheduleRetry() {
   await chrome.alarms.clear(ALARM_RETRY);
@@ -712,6 +739,13 @@ async function autoCheck(source, force, quiet) {
 
 chrome.alarms.onAlarm.addListener(async a => {
   const cfg = await getCfg();
+  if (a.name === ALARM_CLAIM) {
+    if (cfg.autoClaimEnabled === false) return;
+    await addLog('info', '[自动领取] 每日 00:05 到点，开始进房领取当日粉丝礼包');
+    try { await claimDailyGift(false); }
+    catch (e) { await addLog('warn', '[自动领取] 领取失败：' + (e.message || e)); }
+    return;
+  }
   if (a.name === ALARM) {
     if (cfg.autoEnabled) {
       await addLog('info', '[每日定时] 定时到点，开始自动检测');
@@ -725,10 +759,19 @@ chrome.alarms.onAlarm.addListener(async a => {
     await autoCheck('额度重试', false, true);
   }
 });
-chrome.runtime.onInstalled.addListener(scheduleAlarm);
+chrome.runtime.onInstalled.addListener(async () => {
+  await scheduleAlarm();
+  await scheduleClaimAlarm();
+});
 chrome.runtime.onStartup.addListener(async () => {
   await scheduleAlarm();
+  await scheduleClaimAlarm();
   await sleep(6000); // 等登录态与页面环境就绪
+  // 电脑关机错过 00:05 定时时，启动补领一次（lastClaimDate 按日期去重）
+  if ((await chrome.storage.local.get('lastClaimDate')).lastClaimDate !== today()) {
+    try { await claimDailyGift(false); }
+    catch (e) { await addLog('warn', '[自动领取] 启动补领失败：' + (e.message || e)); }
+  }
   const cfg = await getCfg();
   if (cfg.autoOnStartup) await autoCheck('浏览器启动');
 });
@@ -745,12 +788,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     switch (msg && msg.type) {
       case 'GET_STATE': {
-        const r = await chrome.storage.local.get(['cfg', 'hosts', 'logs', 'progress', 'lastAutoDate', 'lastAutoCheck', 'login', 'hostUpdated', 'backpacks']);
-        return { cfg: Object.assign({}, DEFAULT_CFG, r.cfg || {}), hosts: r.hosts || [], logs: r.logs || [], progress: r.progress || null, lastAutoDate: r.lastAutoDate, lastAutoCheck: r.lastAutoCheck, login: r.login, hostUpdated: r.hostUpdated, backpacks: r.backpacks || {} };
+        const r = await chrome.storage.local.get(['cfg', 'hosts', 'logs', 'progress', 'lastAutoDate', 'lastAutoCheck', 'lastClaimDate', 'login', 'hostUpdated', 'backpacks']);
+        return { cfg: Object.assign({}, DEFAULT_CFG, r.cfg || {}), hosts: r.hosts || [], logs: r.logs || [], progress: r.progress || null, lastAutoDate: r.lastAutoDate, lastAutoCheck: r.lastAutoCheck, lastClaimDate: r.lastClaimDate, login: r.login, hostUpdated: r.hostUpdated, backpacks: r.backpacks || {} };
       }
       case 'SAVE_CFG': {
         const cfg = await saveCfg(msg.patch || {});
         if ('autoEnabled' in (msg.patch || {}) || 'autoTime' in (msg.patch || {}) || 'autoRetryEnabled' in (msg.patch || {})) await scheduleAlarm();
+        if ('autoClaimEnabled' in (msg.patch || {})) await scheduleClaimAlarm();
         return { cfg };
       }
       case 'REFRESH_FOLLOW': return { hosts: await refreshFollow() };
