@@ -132,9 +132,10 @@ function renderHosts() {
     const on = sel[h.rid] !== undefined;
     const all = sel[h.rid] === 'all';
     const val = all ? '' : (on ? sel[h.rid] : state.cfg.defaultCount || 1);
-    const avatar = h.avatar
+    const avatarInner = h.avatar
       ? `<img class="avatar" src="${esc(h.avatar)}" referrerpolicy="no-referrer">`
       : '<span class="avatar ph">?</span>';
+    const avatar = `<a class="avatar-link" href="https://www.douyu.com/${esc(h.rid)}" target="_blank" rel="noopener" title="打开 ${esc(h.nickname)} 的直播间">${avatarInner}</a>`;
     const isPin = pinned[h.rid] != null;
     const g = groupOf(h.rid), note = noteOf(h.rid);
     return `<div class="host ${on ? 'checked' : ''} ${isPin ? 'pinned' : ''}" data-rid="${h.rid}">
@@ -593,6 +594,9 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.3', d: '2026-12-17', items: [
+    '点击主播头像即可在新标签页打开对应直播间，悬停有橙色高亮描边'
+  ] },
   { v: '0.8.2', d: '2026-12-17', items: [
     '版本更新日志页加入项目 GitHub 地址，点击可在浏览器打开仓库'
   ] },
