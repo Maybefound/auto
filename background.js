@@ -7,12 +7,15 @@ const DONATE_API = '/japi/prop/donate/mainsite/v1';
 const BADGE_API = '/member/cp/getFansBadgeList';
 const PROP_ID = 268;
 const ALARM = 'dy-ygb-auto';
+const ALARM_RETRY = 'dy-ygb-auto-retry';
+const RETRY_MIN = 30;      // 额度未到账时的自动重试间隔（分钟）
 
 const DEFAULT_CFG = {
   autoEnabled: false,
   autoTime: '09:00',
   autoOnPageOpen: false,
   autoOnStartup: true,
+  autoRetryEnabled: true, // 额度未到账时每 30 分钟自动重试，直到送出为止（不再限制每天一次）
   runWhenNoGlow: true,  // 自动检测时即使无荧光棒也执行一次完整流程，输出与手动相同的逐条结果与汇总
   intervalMs: 1200,
   retry: 1,
@@ -406,11 +409,6 @@ async function runDonate(mode) {
     await sysNotify('detail', '赠送未开始', '未勾选任何主播，请先勾选并填写数量');
     return { error: '请先勾选主播并填写数量' };
   }
-  if (mode === 'auto') {
-    const r = await chrome.storage.local.get('lastAutoDate');
-    if (r.lastAutoDate === today()) { await addLog('info', '今日已自动赠送，跳过'); return { skipped: true }; }
-  }
-
   running = true;
   await chrome.storage.local.set({ abort: false });
   const hosts = await getHosts();
@@ -493,8 +491,13 @@ async function runDonate(mode) {
     const cfg2 = await getCfg();
     // 只有真正送出过才标记「今日已自动执行」，无荧光棒/全失败时允许后续再试
     if (mode === 'auto') {
-      if (sent > 0) await chrome.storage.local.set({ lastAutoDate: today() });
-      else await addLog('warn', '未送出任何荧光棒（暂无额度或接口失败），今日稍后会再次尝试');
+      if (sent > 0) {
+        await chrome.storage.local.set({ lastAutoDate: today(), lastAutoSentAt: Date.now() });
+        await stopRetry();
+      } else {
+        await addLog('warn', `未送出任何荧光棒，${RETRY_MIN} 分钟后自动重试（额度到账即送）`);
+        if (cfg2.autoRetryEnabled !== false) await scheduleRetry();
+      }
     }
     await setProgress({ running: false, mode, done, total, sent, failed, skipped, msg: '执行完毕' });
     const summary = `执行完毕：成功 ${sent} 根，失败 ${failed} 位，跳过 ${skipped} 位`;
@@ -513,14 +516,26 @@ async function runDonate(mode) {
 async function scheduleAlarm() {
   await chrome.alarms.clear(ALARM);
   const cfg = await getCfg();
-  if (!cfg.autoEnabled) return;
+  if (!cfg.autoEnabled) { await stopRetry(); return; }
   const parts = (cfg.autoTime || '09:00').split(':');
   const d = new Date();
   d.setHours(+parts[0] || 0, +parts[1] || 0, 0, 0);
   if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
   await chrome.alarms.create(ALARM, { when: d.getTime(), periodInMinutes: 1440 });
-  await addLog('info', `自动赠送已开启，每日 ${cfg.autoTime} 执行`);
+  await scheduleRetry();
+  await addLog('info', `自动赠送已开启，每日 ${cfg.autoTime} 执行，额度未到账时每 ${RETRY_MIN} 分钟重试`);
 }
+/* 额度未到账时的短周期重试：直到真正送出过为止，不再限制每天一次 */
+async function scheduleRetry() {
+  await chrome.alarms.clear(ALARM_RETRY);
+  const cfg = await getCfg();
+  if (!cfg.autoEnabled || cfg.autoRetryEnabled === false) return;
+  await chrome.alarms.create(ALARM_RETRY, {
+    when: Date.now() + RETRY_MIN * 60000 + 10000,
+    periodInMinutes: RETRY_MIN
+  });
+}
+async function stopRetry() { await chrome.alarms.clear(ALARM_RETRY); }
 /* ---------- 自动检测（每天打开 Chrome / 打开关注页 / 每日定时） ---------- */
 async function canAutoCheck() {
   const r = await chrome.storage.local.get('lastAutoCheck');
@@ -534,13 +549,32 @@ async function closeTempTab() {
     activeTab = null;
   }
 }
-async function autoCheck(source, force) {
+async function autoCheck(source, force, quiet) {
   if (!force && !(await canAutoCheck())) return { skipped: '检测过于频繁（30 分钟内已检测）' };
   const cfg = await getCfg();
   const ids = pinSort(cfg, Object.keys(cfg.selected || {}).filter(rid => cfg.selected[rid] === 'all' || +cfg.selected[rid] > 0));
   if (!ids.length) { await addLog('warn', `[${source}] 未勾选主播，跳过自动检测`); return { skipped: '未勾选主播' }; }
-  const r = await chrome.storage.local.get('lastAutoDate');
-  if (r.lastAutoDate === today()) return { skipped: '今日已自动赠送' };
+  // 不再按「今日已赠送」去重：额度到账随时可以再自动送一次
+  if (quiet) {
+    let available = 0;
+    for (const rid of ids) {
+      try {
+        const b = await queryGlow(rid);
+        if (!b.login) { await addLog('warn', `[${source}] 背包接口异常：${b.msg || '登录态失效'}`); break; }
+        available += b.glow;
+        await updateGlow(rid, b.glow);
+        if (cfg.refreshBeforeDonate) await cacheBackpack(rid, b);
+      } catch (e) { /* 单个失败继续 */ }
+      await sleep(250);
+    }
+    if (available <= 0) {
+      await addLog('info', `[${source}] 暂无荧光棒额度，${RETRY_MIN} 分钟后继续自动检测`);
+      await closeTempTab();
+      return { available: 0 };
+    }
+    await addLog('ok', `[${source}] 检测到 ${available} 根可用荧光棒，开始自动赠送`);
+    return { available, res: await runDonate('auto') };
+  }
   // 开关开启：不在「无额度」时提前短路，直接走一次完整赠送流程。
   // runDonate 会逐位查额度、写跳过/成功日志、更新进度，并在结束时输出
   // 「执行完毕：成功 X 根，失败 X 位，跳过 X 位」，与手动一键的结果一致。
@@ -574,9 +608,15 @@ async function autoCheck(source, force) {
 }
 
 chrome.alarms.onAlarm.addListener(async a => {
-  if (a.name !== ALARM) return;
   const cfg = await getCfg();
-  if (cfg.autoEnabled) await autoCheck('每日定时');
+  if (a.name === ALARM) {
+    if (cfg.autoEnabled) { await scheduleRetry(); await autoCheck('每日定时'); }
+    return;
+  }
+  if (a.name === ALARM_RETRY) {
+    if (!cfg.autoEnabled || cfg.autoRetryEnabled === false) { await stopRetry(); return; }
+    await autoCheck('额度重试', false, true);
+  }
 });
 chrome.runtime.onInstalled.addListener(scheduleAlarm);
 chrome.runtime.onStartup.addListener(async () => {
@@ -603,7 +643,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       case 'SAVE_CFG': {
         const cfg = await saveCfg(msg.patch || {});
-        if ('autoEnabled' in (msg.patch || {}) || 'autoTime' in (msg.patch || {})) await scheduleAlarm();
+        if ('autoEnabled' in (msg.patch || {}) || 'autoTime' in (msg.patch || {}) || 'autoRetryEnabled' in (msg.patch || {})) await scheduleAlarm();
         return { cfg };
       }
       case 'REFRESH_FOLLOW': return { hosts: await refreshFollow() };

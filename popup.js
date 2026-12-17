@@ -114,7 +114,7 @@ function renderHint() {
   const s = summaryData();
   const auto = state.cfg.autoEnabled;
   $('#autoHint').innerHTML = auto
-    ? `每日 <b>${esc(state.cfg.autoTime)}</b> 自动执行 · 上次自动：${esc(state.lastAutoDate || '无')} · 已选 ${s.count} 位`
+    ? `每日 <b>${esc(state.cfg.autoTime)}</b> 起自动检测 · 额度到账即送 · 已选 ${s.count} 位`
     : `关注 ${state.hosts.length} 位 · 已选 ${s.count} 位 · 点「立即一键赠送」按勾选数量送出`;
 }
 function renderHosts() {
@@ -213,6 +213,7 @@ function renderSettings() {
   $('#sAutoTime').value = c.autoTime || '09:00';
   $('#sAutoOnPageOpen').checked = !!c.autoOnPageOpen;
   $('#sAutoOnStartup').checked = !!c.autoOnStartup;
+  $('#sAutoRetry').checked = c.autoRetryEnabled !== false;
   $('#sRunWhenNoGlow').checked = c.runWhenNoGlow !== false;
   $('#sLastCheck').textContent = state.lastAutoCheck ? new Date(state.lastAutoCheck).toLocaleString('zh-CN', { hour12: false }) : '无';
   $('#sInterval').value = c.intervalMs;
@@ -498,6 +499,7 @@ $('#btnStop').addEventListener('click', () => send('STOP'));
 const settingMap = {
   sAutoEnabled: ['autoEnabled', 'checked'], sAutoTime: ['autoTime', 'value'],
   sAutoOnPageOpen: ['autoOnPageOpen', 'checked'], sAutoOnStartup: ['autoOnStartup', 'checked'],
+  sAutoRetry: ['autoRetryEnabled', 'checked'],
   sRunWhenNoGlow: ['runWhenNoGlow', 'checked'],
   sInterval: ['intervalMs', 'value', Number],
   sRetry: ['retry', 'value', Number], sOnlyBadge: ['onlyWithBadge', 'checked'],
@@ -594,6 +596,10 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.4', d: '2026-12-18', items: [
+    '取消「每天最多一次」限制：额度未到账时每 30 分钟自动重试，到账即送，送出后才停止重试',
+    '设置页新增「额度未到账时自动重试」开关，重试检测走轻量模式，不再刷屏日志'
+  ] },
   { v: '0.8.3', d: '2026-12-17', items: [
     '点击主播头像即可在新标签页打开对应直播间，悬停有橙色高亮描边'
   ] },

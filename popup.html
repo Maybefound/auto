@@ -66,10 +66,11 @@
 <section id="tab-settings" class="tab">
   <div class="settings">
     <div class="group-title">自动赠送</div>
-    <label class="row"><span>启用每日自动赠送<small>按当前勾选与数量执行，每天最多一次</small></span><input type="checkbox" id="sAutoEnabled" class="switch"></label>
+    <label class="row"><span>启用每日自动赠送<small>按当前勾选与数量执行，额度到账即送，不限每天一次</small></span><input type="checkbox" id="sAutoEnabled" class="switch"></label>
     <label class="row"><span>每日执行时间</span><input type="text" inputmode="numeric" id="sAutoTime" class="field" placeholder="09:00" title="点击选择时间，也可直接输入"></label>
-    <label class="row"><span>打开关注页时也自动执行一次<small>当天已执行则不重复</small></span><input type="checkbox" id="sAutoOnPageOpen" class="switch"></label>
+    <label class="row"><span>打开关注页时也自动执行一次<small>额度到账时会再自动检测并赠送</small></span><input type="checkbox" id="sAutoOnPageOpen" class="switch"></label>
     <label class="row"><span>每天打开 Chrome 时自动检测<small>启动后约 6 秒执行一次，按各主播设定数量分别赠送</small></span><input type="checkbox" id="sAutoOnStartup" class="switch"></label>
+    <label class="row"><span>额度未到账时自动重试<small>每 30 分钟检测一次，直到送出为止，不再限制每天一次</small></span><input type="checkbox" id="sAutoRetry" class="switch"></label>
     <label class="row"><span>没有荧光棒时也执行一次<small>与手动一样输出逐条跳过原因和「执行完毕」汇总，不会送出任何礼物</small></span><input type="checkbox" id="sRunWhenNoGlow" class="switch"></label>
     <div class="row"><span>上次自动检测<small id="sLastCheck">无</small></span><button id="btnTestStartup" class="btn ghost">立即测试检测</button></div>
     <div class="row"><span>接口诊断<small>刷新不出主播时点这里看原因</small></span><button id="btnDiagnose" class="btn ghost">诊断</button></div>
@@ -98,7 +99,7 @@
     <div class="about">仅调用斗鱼网页自身接口，使用你账号背包里已有的荧光棒（propId=268），不产生任何消费。请理性使用，避免高频操作。</div>
     <button id="btnOpenFollow" class="btn ghost wide">打开斗鱼关注页</button>
     <div class="foot-meta">
-      <div class="meta-line">斗鱼荧光棒一键赠送 <a class="version-link" id="appVersion" href="#" title="点击查看版本更新日志">v0.8.3</a> · 制作人 <a class="author-link" id="rewardLink" href="#" title="赞赏作者">寂剧</a></div>
+      <div class="meta-line">斗鱼荧光棒一键赠送 <a class="version-link" id="appVersion" href="#" title="点击查看版本更新日志">v0.8.4</a> · 制作人 <a class="author-link" id="rewardLink" href="#" title="赞赏作者">寂剧</a></div>
       <div class="foot-links">
         <a class="meta-link" id="feedbackLink" href="https://wj.qq.com/s2/29111191/eqh3" target="_blank" rel="noopener" title="填写使用体验调查问卷">反馈建议 · 调查问卷</a>
       </div>
