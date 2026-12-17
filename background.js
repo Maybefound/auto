@@ -717,11 +717,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const rid = String(msg.rid || '');
         if (!rid) return { error: '请先选择房间' };
         const apis = [];
+        let cookie = null;
         for (const api of BACKPACK_APIS) {
           try {
             const r = await request(`${api}?rid=${rid}`, 'GET', null, `${BASE}/${rid}`);
+            if (r.cookie) cookie = r.cookie;
             let parsed = null, err = null;
             try { parsed = parseBackpack(r.text); } catch (e) { err = e.message; }
+            const j = jsonParse(r.text) || {};
+            const d = (j.data && typeof j.data === 'object') ? j.data : {};
             apis.push({
               api,
               raw: (r.text || '').slice(0, 1200),
@@ -729,12 +733,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 login: parsed.login, glow: parsed.glow, glowId: parsed.glowId,
                 kinds: parsed.items.length, items: parsed.items.slice(0, 12), msg: parsed.msg || null
               } : null,
+              stat: { totalNum: d.totalNum, validNum: d.validNum, unlockLevel: d.unlockLevel },
               err
             });
           } catch (e) { apis.push({ api, error: e.message || String(e) }); }
           await sleep(150);
         }
-        return { ok: true, apis };
+        return { ok: true, apis, cookie };
       }
       case 'DIAGNOSE': {
         try {

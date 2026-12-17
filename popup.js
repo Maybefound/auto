@@ -562,9 +562,14 @@ $('#btnDiagnoseBackpack').addEventListener('click', e => busy(e.target, '诊断�
         ? `登录态 ${p.login} · 荧光棒 ${p.glow} 根（ID ${p.glowId}）· ${p.kinds} 种礼物${p.msg ? ' · ' + p.msg : ''}`
         : '解析失败 ' + (a.err || '');
       const names = p && p.items && p.items.length ? '\n礼物：' + p.items.map(x => `${x.id}:${x.name}×${x.count}`).join('、') : '';
-      return a.api + '\n' + head + names + '\n原始响应：\n' + (a.raw || '');
+      const st = a.stat ? `\n容量：totalNum ${a.stat.totalNum} / validNum ${a.stat.validNum} / unlockLevel ${a.stat.unlockLevel}` : '';
+      return a.api + '\n' + head + names + st + '\n原始响应：\n' + (a.raw || '');
     }).join('\n\n────────\n\n');
-    alert('房间 ' + rid + ' 背包诊断（v5 为斗鱼当前接口）：\n\n' + txt);
+    const ck = r.cookie;
+    const ckTxt = ck ? `\n登录 cookie 自检：acf_uid ${ck.uid ? '有' : '未可见'} · 鉴权字段 ${ck.auth ? '有' : '未可见'} · XSRF-TOKEN ${ck.xsrf ? '有' : '未可见'}（httpOnly 字段不可见，不代表请求未携带）` : '';
+    alert('房间 ' + rid + ' 背包诊断（v5 为斗鱼当前接口）：\n\n' + txt +
+      '\n\n说明：totalNum / validNum 是背包容量格数，unlockLevel 是解锁等级，不是荧光棒数量；list 为空即斗鱼返回「背包无礼物」。' + ckTxt +
+      '\n请打开该直播间，点右下角「背包」肉眼核对：网页能看到荧光棒但这里为空，把浏览器 Network 里 v5 请求的完整请求头发来。');
   } else if (r && r.error) alert('请求失败：' + r.error);
   return r;
 }));
@@ -602,6 +607,10 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.7', d: '2026-12-18', items: [
+    '请求桥补齐斗鱼页面 AJAX 请求头（X-Requested-With / Accept / 禁缓存），避免接口只回统计字段、礼物列表为空',
+    '诊断增加登录 cookie 字段自检、背包容量字段说明与网页背包核对指引'
+  ] },
   { v: '0.8.6', d: '2026-12-18', items: [
     '背包查询改用斗鱼当前 v5 接口，并保留 v1 兜底探测，修复一直刷不出荧光棒',
     '荧光棒识别兼容新编号与字段结构，赠送时使用接口实际返回的道具 ID',
