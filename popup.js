@@ -573,6 +573,18 @@ $('#btnDiagnoseBackpack').addEventListener('click', e => busy(e.target, '诊断�
   } else if (r && r.error) alert('请求失败：' + r.error);
   return r;
 }));
+$('#btnProbeDonate').addEventListener('click', e => busy(e.target, '探测中…', async () => {
+  const rid = $('#bpRoom').value;
+  if (!rid) return { error: '请先刷新关注列表' };
+  if (!confirm(`会向房间 ${rid} 真实尝试赠送 1 根荧光棒（propId 268），用返回码判断账号额度状态。\n若背包确实为空，接口只返回「数量不足」，不会产生任何消耗。\n\n继续？`)) return { skipped: true };
+  const r = await send('PROBE_DONATE', { rid });
+  if (r && r.ok) {
+    alert(`额度探针（${r.api}）\nerror: ${r.error} · msg: ${r.msg || '无'}\n\n原始响应：\n${r.raw}`);
+    const b = await send('REFRESH_BACKPACK', { rid });
+    if (b.data) { state.backpacks[rid] = b.data; renderBackpack(); }
+  } else if (r && r.error) alert('探针请求失败：' + r.error);
+  return r;
+}));
 $('#btnRefreshBadges').addEventListener('click', e => busy(e.target, '刷新中…', async () => {
   const r = await send('REFRESH_BADGES');
   const n = r && r.map ? Object.keys(r.map).length : 0;
@@ -607,6 +619,10 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.8', d: '2026-12-18', items: [
+    '新增「额度探针」：不依赖背包列表，直接向送礼接口尝试送 1 根，用返回码判断账号真实额度状态',
+    '探针有二次确认，成功后自动刷新该房间背包；结果写入日志并展示完整原始响应'
+  ] },
   { v: '0.8.7', d: '2026-12-18', items: [
     '请求桥补齐斗鱼页面 AJAX 请求头（X-Requested-With / Accept / 禁缓存），避免接口只回统计字段、礼物列表为空',
     '诊断增加登录 cookie 字段自检、背包容量字段说明与网页背包核对指引'

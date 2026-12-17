@@ -749,6 +749,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return { ok: true, raw: (r.text || '').slice(0, 400), parsed: parsed ? { count: parsed.list.length, pageCount: parsed.pageCount } : null, err };
         } catch (e) { return { ok: false, error: e.message || String(e) }; }
       }
+      // 额度探针：不依赖背包 list，直接向送礼接口尝试送 1 根，用返回码判断账号真实额度状态
+      case 'PROBE_DONATE': {
+        const rid = String(msg.rid || '');
+        if (!rid) return { error: '请先选择房间' };
+        try {
+          const body = { propId: String(PROP_ID), propCount: '1', roomId: rid, bizExt: '{"yzxq":{}}' };
+          const r = await request(DONATE_API, 'POST', body, `${BASE}/${rid}`);
+          const j = jsonParse(r.text);
+          const raw = (r.text || '').slice(0, 1200);
+          await addLog('info', `[额度探针] 房间 ${rid} 尝试赠送 1 根：${msgOf(j) || raw.slice(0, 160)}`);
+          return { ok: true, api: DONATE_API, status: r.status, raw, error: j && (j.error !== undefined ? j.error : j.code), msg: msgOf(j) || null };
+        } catch (e) { return { ok: false, error: e.message || String(e) }; }
+      }
       case 'RUN': return await runDonate(msg.mode || 'manual');
       case 'STOP': await chrome.storage.local.set({ abort: true }); await addLog('warn', '已请求停止'); return { ok: true };
       case 'CLEAR_LOGS': await chrome.storage.local.set({ logs: [] }); return { ok: true };
