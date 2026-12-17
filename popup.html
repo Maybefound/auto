@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="popup.css">
+<title>斗鱼荧光棒一键赠送</title>
+</head>
+<body>
+<header class="hdr">
+  <div class="brand"><span class="logo">棒</span><div><b>斗鱼荧光棒</b><small>一键赠送助手</small></div></div>
+  <span class="badge" id="loginBadge">检测中</span>
+</header>
+
+<nav class="tabs">
+  <button data-tab="hosts" class="active">主播</button>
+  <button data-tab="backpack">背包</button>
+  <button data-tab="settings">设置</button>
+  <button data-tab="logs">日志</button>
+</nav>
+
+<section id="tab-hosts" class="tab active">
+  <div class="toolbar">
+    <button id="btnRefresh" class="btn ghost">刷新关注</button>
+    <button id="btnGlow" class="btn ghost">查荧光棒</button>
+    <span class="spacer"></span>
+    <button id="btnSelAll" class="btn ghost">全选</button>
+    <button id="btnSelNone" class="btn ghost">清空</button>
+  </div>
+  <div class="search-row">
+    <input id="search" class="search" type="text" placeholder="搜索主播名 / 房间号 / 备注">
+    <select id="groupFilter" class="field group-filter" title="按分组筛选"></select>
+  </div>
+  <div class="summary"><span id="summary">已选 0 位 · 预计 0 根</span><span class="spacer"></span><button id="btnUnpinAll" class="mini-btn" hidden>取消全部置顶</button></div>
+  <div class="list" id="hostList"><div class="empty">点击「刷新关注」获取主播列表</div></div>
+  <div class="foot">
+    <div class="mode-row">
+      <span class="lbl">模式</span>
+      <label><input type="radio" name="mode" value="manual" checked> 手动一键</label>
+      <label><input type="radio" name="mode" value="auto"> 自动赠送</label>
+      <span class="spacer"></span>
+      <span id="autoTimeInline" class="inline-time" hidden>每日 <input id="autoTimeQuick" type="text" inputmode="numeric" placeholder="09:00" title="点击选择时间，也可直接输入"> 执行</span>
+    </div>
+    <div class="progress-wrap" id="progressWrap" hidden>
+      <div class="bar"><i id="progressBar"></i></div>
+      <span id="progressText"></span>
+    </div>
+    <div class="actions">
+      <button id="btnRun" class="btn primary">立即一键赠送</button>
+      <button id="btnStop" class="btn danger" hidden>停止</button>
+    </div>
+    <div class="hint" id="autoHint"></div>
+  </div>
+</section>
+
+<section id="tab-backpack" class="tab">
+  <div class="toolbar">
+    <select id="bpRoom" class="field wide-select"></select>
+    <button id="btnRefreshBackpack" class="btn ghost">刷新背包礼物</button>
+    <button id="btnRefreshBackpacks" class="btn ghost">刷新全部</button>
+  </div>
+  <div class="summary" id="bpSummary">选择房间后刷新</div>
+  <div class="list" id="bpList"><div class="empty">点击「刷新背包礼物」查看该房间可送的背包礼物</div></div>
+  <div class="hint pad bp-note"><span>背包礼物按房间查询；荧光棒 ID 268 仅能在有粉丝牌的房间赠送。</span><button id="btnDiagnoseBackpack" class="btn ghost">诊断接口</button></div>
+</section>
+
+<section id="tab-settings" class="tab">
+  <div class="settings">
+    <div class="group-title">自动赠送</div>
+    <label class="row"><span>启用每日自动赠送<small>按当前勾选与数量执行，每天最多一次</small></span><input type="checkbox" id="sAutoEnabled" class="switch"></label>
+    <label class="row"><span>每日执行时间</span><input type="text" inputmode="numeric" id="sAutoTime" class="field" placeholder="09:00" title="点击选择时间，也可直接输入"></label>
+    <label class="row"><span>打开关注页时也自动执行一次<small>当天已执行则不重复</small></span><input type="checkbox" id="sAutoOnPageOpen" class="switch"></label>
+    <label class="row"><span>每天打开 Chrome 时自动检测<small>启动后约 6 秒执行一次，按各主播设定数量分别赠送</small></span><input type="checkbox" id="sAutoOnStartup" class="switch"></label>
+    <label class="row"><span>没有荧光棒时也执行一次<small>与手动一样输出逐条跳过原因和「执行完毕」汇总，不会送出任何礼物</small></span><input type="checkbox" id="sRunWhenNoGlow" class="switch"></label>
+    <div class="row"><span>上次自动检测<small id="sLastCheck">无</small></span><button id="btnTestStartup" class="btn ghost">立即测试检测</button></div>
+    <div class="row"><span>接口诊断<small>刷新不出主播时点这里看原因</small></span><button id="btnDiagnose" class="btn ghost">诊断</button></div>
+    <div class="group-title">赠送策略</div>
+    <label class="row"><span>主播之间间隔 (毫秒)<small>建议 ≥1000，降低风控风险</small></span><input type="number" id="sInterval" min="300" max="10000" step="100" class="field"></label>
+    <label class="row"><span>失败重试次数</span><input type="number" id="sRetry" min="0" max="5" class="field"></label>
+    <label class="row"><span>仅赠送有荧光棒/粉丝牌的主播</span><input type="checkbox" id="sOnlyBadge" class="switch"></label>
+    <label class="row"><span>勾选时默认数量</span><input type="number" id="sDefaultCount" min="1" max="999" class="field"></label>
+    <label class="row"><span>赠送前自动刷新背包礼物<small>复用查额度的响应写入背包缓存，不额外发请求</small></span><input type="checkbox" id="sRefreshBeforeDonate" class="switch"></label>
+    <label class="row"><span>自动创建的标签页执行后关闭</span><input type="checkbox" id="sCloseTab" class="switch"></label>
+    <div class="group-title">界面</div>
+    <label class="row"><span>界面缩放<small id="sUiScaleHint">0 = 按屏幕分辨率自动</small></span><input type="number" id="sUiScale" min="0" max="1.4" step="0.05" class="field"></label>
+    <div class="group-title">粉丝牌</div>
+    <label class="row"><span>赠送后自动刷新粉丝牌等级<small>主播昵称后显示「牌 N 级」</small></span><input type="checkbox" id="sRefreshBadge" class="switch"></label>
+    <div class="row"><span>立即刷新等级<small>也可在「刷新关注」时自动刷新</small></span><button id="btnRefreshBadges" class="btn ghost">刷新等级</button></div>
+    <div class="row"><span>粉丝牌诊断<small>等级显示不出来时点这里看原因</small></span><button id="btnDiagnoseBadge" class="btn ghost">诊断</button></div>
+    <div class="group-title">分组与备注</div>
+    <div class="row"><span>分组管理<small id="sGroupInfo">未创建分组</small></span><button id="btnManageGroups" class="btn ghost">管理分组</button></div>
+    <div class="about compact">在主播列表点「编辑」给单个主播设置分组与备注；顶部下拉可按分组筛选，全选 / 清空只对当前筛选结果生效。</div>
+    <div class="group-title">系统通知</div>
+    <label class="row"><span>赠送成功 / 失败发系统通知<small>需允许 Chrome 与 Windows 通知权限</small></span><input type="checkbox" id="sNotifyEnabled" class="switch"></label>
+    <label class="row"><span>逐条通知每位主播结果<small>成功送出数量 / 失败原因</small></span><input type="checkbox" id="sNotifyDetail" class="switch"></label>
+    <label class="row"><span>任务结束发汇总通知<small>成功根数、失败与跳过位数</small></span><input type="checkbox" id="sNotifySummary" class="switch"></label>
+    <div class="row"><span>通知测试<small>检查系统通知是否正常弹出</small></span><button id="btnTestNotify" class="btn ghost">发一条测试通知</button></div>
+    <div class="group-title">关于</div>
+    <div class="about">仅调用斗鱼网页自身接口，使用你账号背包里已有的荧光棒（propId=268），不产生任何消费。请理性使用，避免高频操作。</div>
+    <button id="btnOpenFollow" class="btn ghost wide">打开斗鱼关注页</button>
+    <div class="foot-meta">
+      <div class="meta-line">斗鱼荧光棒一键赠送 <a class="version-link" id="appVersion" href="#" title="点击查看版本更新日志">v0.8.1</a> · 制作人 <a class="author-link" id="rewardLink" href="#" title="赞赏作者">寂剧</a></div>
+      <div class="foot-links">
+        <a class="meta-link" id="feedbackLink" href="https://wj.qq.com/s2/29111191/eqh3" target="_blank" rel="noopener" title="填写使用体验调查问卷">反馈建议 · 调查问卷</a>
+      </div>
+      <div class="disclaimer"><b>免责声明</b>：本插件为个人学习交流用途的非官方辅助工具，与斗鱼官方无任何关联。插件仅调用斗鱼网页自身公开接口、使用账号背包中已有的荧光棒，不涉及充值或消费。因使用本插件（含自动赠送）导致的账号风控、功能限制、礼物或额度损失、接口变更失效及其他任何后果，均由使用者自行承担；请自行评估风险、理性使用并遵守平台规则。使用即视为已阅读并同意本声明。</div>
+    </div>
+  </div>
+</section>
+
+<section id="tab-logs" class="tab">
+  <div class="toolbar"><span class="lbl">执行日志（最近 200 条）</span><span class="spacer"></span><button id="btnClearLogs" class="btn ghost">清空</button></div>
+  <div class="list logs" id="logList"></div>
+</section>
+
+<!-- 赞赏：popup 内二级页面，不新开标签页 -->
+<div id="rewardView" class="subview" hidden>
+  <div class="subview-bar"><button id="rewardBack" class="back-btn">‹ 返回</button><span>赞赏作者</span></div>
+  <div class="reward-body">
+    <div class="reward-title">感谢支持 · <b>寂剧</b></div>
+    <img class="reward-qr" src="reward.png" alt="寂剧 的赞赏码">
+    <div class="reward-tip">微信扫一扫 · 赞赏完全自愿，不影响任何功能<br>本插件免费、非官方，仅使用背包里已有的荧光棒</div>
+  </div>
+</div>
+
+<!-- 分组与备注：popup 内二级页面 -->
+<div id="editView" class="subview" hidden>
+  <div class="subview-bar"><button class="back-btn" data-close="editView">‹ 返回</button><span>编辑分组与备注</span></div>
+  <div class="edit-body">
+    <div class="edit-host"><span class="avatar ph">?</span><div><b id="editName">主播</b><small id="editRid"></small></div></div>
+    <label class="edit-lbl">所属分组</label>
+    <select id="editGroup" class="field wide-select"></select>
+    <div class="edit-row"><input id="editNewGroup" class="field wide-select" maxlength="12" placeholder="新建分组名（最多 12 字）"><button id="btnAddGroup" class="btn ghost">新建并选用</button></div>
+    <label class="edit-lbl">备注 <small>会显示在昵称后，可搜索</small></label>
+    <textarea id="editNote" class="edit-note" maxlength="60" placeholder="例如：每天必送 / 大号 / 优先级高"></textarea>
+    <div class="edit-actions">
+      <button id="btnEditSave" class="btn primary">保存</button>
+      <button id="btnEditClear" class="btn ghost">清空分组与备注</button>
+    </div>
+    <div class="edit-tip">分组仅用于筛选与批量勾选，不改变置顶、房间号排序和赠送顺序。</div>
+  </div>
+</div>
+
+<!-- 分组管理：popup 内二级页面 -->
+<div id="groupView" class="subview" hidden>
+  <div class="subview-bar"><button class="back-btn" data-close="groupView">‹ 返回</button><span>管理分组</span></div>
+  <div class="edit-body">
+    <div class="edit-row"><input id="gvNew" class="field wide-select" maxlength="12" placeholder="新分组名（最多 12 字）"><button id="btnGvAdd" class="btn ghost">新增分组</button></div>
+    <div class="edit-lbl">已有分组 <small id="gvCount">0 个</small></div>
+    <div class="list gv-list" id="gvList"></div>
+    <div class="edit-tip">删除分组不会取消勾选，组内主播自动变为「未分组」。</div>
+  </div>
+</div>
+
+<!-- 版本更新日志：popup 内二级页面 -->
+<div id="changelogView" class="subview" hidden>
+  <div class="subview-bar"><button class="back-btn" data-close>‹ 返回</button><span>版本更新日志</span></div>
+  <div class="cl-body">
+    <div class="cl-rule">版本规则：大版本从 <b>0</b> 开始；小版本 <b>0～11</b>，每 12 个小版本进一个大版本（0.11 → 1.0）；小改动只递增第三位「小小版本」（0.8.0 → 0.8.1）。</div>
+    <div id="changelogList"></div>
+  </div>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>

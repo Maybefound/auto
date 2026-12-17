@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>斗鱼荧光棒一键赠送 · 使用体验调查</title>
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    --bg: #16181c; --bg2: #1e2127; --bg3: #262a32; --line: #333842;
+    --txt: #e8eaf0; --dim: #8b93a3; --accent: #ff6a1a; --accent2: #ff9147;
+    color-scheme: dark;
+  }
+  body {
+    margin: 0; padding: 32px 16px 64px; background: var(--bg); color: var(--txt);
+    font: 14px/1.7 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  }
+  .wrap { max-width: 680px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; }
+  h1 b { color: var(--accent2); }
+  .intro { margin: 0 0 20px; color: var(--dim); font-size: 13px; }
+  .online { margin: 0 0 20px; padding: 10px 14px; background: var(--bg2);
+    border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; font-size: 13px; }
+  .online a { color: var(--accent2); text-decoration: underline; text-underline-offset: 2px; }
+  fieldset {
+    margin: 0 0 16px; padding: 16px 18px; background: var(--bg2);
+    border: 1px solid var(--line); border-radius: 10px;
+  }
+  legend { padding: 0 6px; font-weight: 600; font-size: 14px; }
+  legend .req { color: var(--accent); margin-left: 4px; }
+  .hint { color: var(--dim); font-size: 12px; margin: -2px 0 10px; }
+  label.opt { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; cursor: pointer; color: var(--txt); }
+  label.opt input { margin: 5px 0 0; accent-color: var(--accent); flex: none; }
+  .scale { display: flex; gap: 10px; flex-wrap: wrap; }
+  .scale label.opt { padding: 6px 12px; background: var(--bg3); border: 1px solid var(--line);
+    border-radius: 6px; min-width: 74px; justify-content: center; }
+  input[type=text], textarea {
+    width: 100%; padding: 9px 11px; color: var(--txt); background: var(--bg3);
+    border: 1px solid var(--line); border-radius: 7px; font: inherit; outline: none;
+  }
+  input[type=text]:focus, textarea:focus { border-color: var(--accent); }
+  textarea { min-height: 96px; resize: vertical; }
+  .actions { display: flex; gap: 10px; margin: 22px 0 0; }
+  button {
+    padding: 10px 22px; font: inherit; font-weight: 600; color: #fff; cursor: pointer;
+    background: var(--accent); border: 1px solid var(--accent); border-radius: 8px;
+  }
+  button.ghost { color: var(--dim); background: var(--bg3); border-color: var(--line); }
+  button:hover { filter: brightness(1.12); }
+  .err { color: #f06a6a; font-size: 13px; margin: 10px 0 0; min-height: 20px; }
+  .result { display: none; margin-top: 22px; padding: 16px; background: var(--bg2);
+    border: 1px solid var(--line); border-radius: 10px; }
+  .result.show { display: block; }
+  .result h2 { margin: 0 0 8px; font-size: 15px; color: var(--accent2); }
+  .result p { margin: 0 0 10px; color: var(--dim); font-size: 12px; }
+  #output { min-height: 220px; font-size: 12px; line-height: 1.6; }
+  .foot { margin-top: 28px; color: var(--dim); font-size: 12px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>斗鱼荧光棒一键赠送 · <b>使用体验调查</b></h1>
+  <p class="intro">共 5 题、仅 2 题必答，约 20 秒填完。匿名，结果仅用于改进插件。</p>
+  <p class="online" id="onlineBox">推荐直接填写<a id="onlineLink" href="https://wj.qq.com/s2/29111191/eqh3" target="_blank" rel="noopener">在线问卷</a>：答案会自动汇总给作者；下方内置表可离线填写并复制反馈文本。</p>
+
+  <form id="surveyForm" novalidate>
+    <fieldset>
+      <legend>最常用的功能（可多选）<span class="req">*</span></legend>
+      <label class="opt"><input type="checkbox" name="q2" value="手动一键赠送">手动一键赠送</label>
+      <label class="opt"><input type="checkbox" name="q2" value="自动检测 / 定时赠送">自动检测 / 定时赠送</label>
+      <label class="opt"><input type="checkbox" name="q2" value="置顶与锁定数量">置顶与锁定数量</label>
+      <label class="opt"><input type="checkbox" name="q2" value="分组与备注">分组与备注</label>
+      <label class="opt"><input type="checkbox" name="q2" value="系统通知">系统通知</label>
+      <label class="opt"><input type="checkbox" name="q2" value="背包礼物与荧光棒查询">背包礼物与荧光棒查询</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>整体满意度<span class="req">*</span></legend>
+      <div class="hint">5 分非常满意，1 分非常不满意</div>
+      <div class="scale">
+        <label class="opt"><input type="radio" name="q3" value="1 分">1 分</label>
+        <label class="opt"><input type="radio" name="q3" value="2 分">2 分</label>
+        <label class="opt"><input type="radio" name="q3" value="3 分">3 分</label>
+        <label class="opt"><input type="radio" name="q3" value="4 分">4 分</label>
+        <label class="opt"><input type="radio" name="q3" value="5 分">5 分</label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>遇到过哪些问题（可多选，选填）</legend>
+      <label class="opt"><input type="checkbox" name="q5" value="刷新关注拉不出主播">刷新关注拉不出主播</label>
+      <label class="opt"><input type="checkbox" name="q5" value="背包荧光棒刷不出来">背包荧光棒刷不出来</label>
+      <label class="opt"><input type="checkbox" name="q5" value="赠送失败或提示非法请求">赠送失败或提示非法请求</label>
+      <label class="opt"><input type="checkbox" name="q5" value="界面 / 时间选择器不好用">界面 / 时间选择器不好用</label>
+      <label class="opt"><input type="checkbox" name="q5" value="基本没遇到问题">基本没遇到问题</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>建议或问题（选填）</legend>
+      <textarea name="q7" placeholder="比如：希望增加…／某次赠送失败时的提示是…"></textarea>
+    </fieldset>
+
+    <fieldset>
+      <legend>联系方式（选填）</legend>
+      <div class="hint">方便作者回访问题；不愿留空即可</div>
+      <input type="text" name="q8" placeholder="QQ / 邮箱 / 其它">
+    </fieldset>
+
+    <div class="actions">
+      <button type="submit" id="btnSubmit">生成反馈内容</button>
+      <button type="button" class="ghost" id="btnReset">重新填写</button>
+    </div>
+    <div class="err" id="err"></div>
+  </form>
+
+  <div class="result" id="result">
+    <h2>反馈内容已生成</h2>
+    <p id="copyTip">内容已尝试复制到剪贴板，直接粘贴发给作者即可；若未复制成功，请手动全选下方文本复制。</p>
+    <textarea id="output" readonly></textarea>
+  </div>
+
+  <div class="foot">斗鱼荧光棒一键赠送 · 制作人 寂剧 · 非官方个人作品</div>
+</div>
+<script src="survey.js"></script>
+</body>
+</html>

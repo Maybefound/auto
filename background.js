@@ -1,0 +1,676 @@
+/* 斗鱼荧光棒一键赠送 - MV3 service worker */
+const BASE = 'https://www.douyu.com';
+const FOLLOW_PAGE = BASE + '/directory/myFollow';
+const FOLLOW_API = '/wgapi/livenc/liveweb/follow/list';
+const BACKPACK_API = '/japi/prop/backpack/web/v1';
+const DONATE_API = '/japi/prop/donate/mainsite/v1';
+const BADGE_API = '/member/cp/getFansBadgeList';
+const PROP_ID = 268;
+const ALARM = 'dy-ygb-auto';
+
+const DEFAULT_CFG = {
+  autoEnabled: false,
+  autoTime: '09:00',
+  autoOnPageOpen: false,
+  autoOnStartup: true,
+  runWhenNoGlow: true,  // 自动检测时即使无荧光棒也执行一次完整流程，输出与手动相同的逐条结果与汇总
+  intervalMs: 1200,
+  retry: 1,
+  onlyWithBadge: true,
+  closeTabAfter: true,
+  refreshBeforeDonate: true, // 赠送前把查额度的响应同步进背包礼物缓存
+  refreshBadgeLevel: true,   // 赠送成功后刷新粉丝牌等级
+  uiScale: 0,               // 0 = 按屏幕分辨率自动；否则 0.8~1.4 手动缩放
+  defaultCount: 1,
+  notifyEnabled: true,      // 系统通知总开关
+  notifyDetail: true,       // 逐条通知每位主播的成功/失败结果
+  notifySummary: true,      // 任务结束发汇总通知
+  selected: {}, // rid -> 数量（'all' 表示该主播全部荧光棒）
+  locked: {},   // rid -> true，锁定后数量不受全选/清空影响
+  pinned: {},   // rid -> 置顶序号（越小越靠前，同时决定赠送优先顺序）
+  groups: [],       // 分组名列表
+  hostGroups: {},   // rid -> 分组名
+  notes: {}         // rid -> 备注文本
+};
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function jsonParse(t) { try { return JSON.parse(t); } catch (e) { return null; } }
+function isOk(j) {
+  if (!j || typeof j !== 'object') return false;
+  if (j.error !== undefined) return +j.error === 0;
+  if (j.code !== undefined) return +j.code === 0;
+  if (j.status !== undefined) return +j.status === 0;
+  return true;
+}
+function msgOf(j) { return (j && (j.msg || j.message)) || ''; }
+function broadcast(m) { chrome.runtime.sendMessage(m).catch(() => {}); }
+
+/* ---------- 系统通知 ---------- */
+// kind: 'detail' 逐条结果 / 'summary' 任务汇总
+async function sysNotify(kind, title, message) {
+  try {
+    const cfg = await getCfg();
+    if (cfg.notifyEnabled === false) return;
+    if (kind === 'detail' && cfg.notifyDetail === false) return;
+    if (kind === 'summary' && cfg.notifySummary === false) return;
+    const id = `dy-ygb-${kind}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    await chrome.notifications.create(id, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/128.png'),
+      title: '斗鱼荧光棒 · ' + title,
+      message: String(message == null ? '' : message).slice(0, 200),
+      priority: kind === 'summary' ? 1 : 0
+    });
+  } catch (e) { /* 系统/浏览器未授予通知权限时不影响赠送流程 */ }
+}
+
+async function getCfg() {
+  const r = await chrome.storage.local.get('cfg');
+  return Object.assign({}, DEFAULT_CFG, r.cfg || {});
+}
+async function saveCfg(patch) {
+  const cfg = await getCfg();
+  Object.assign(cfg, patch);
+  await chrome.storage.local.set({ cfg });
+  return cfg;
+}
+async function getHosts() { return (await chrome.storage.local.get('hosts')).hosts || []; }
+// 直播间号数值（rid 为数字字符串）；非数字兜底 0
+const ridNum = rid => Number(String(rid || '').replace(/\D/g, '')) || 0;
+// 按置顶序号排序：已置顶的优先，其余按直播间号从小到大
+function pinSort(cfg, ids) {
+  const p = cfg.pinned || {};
+  const rank = id => (p[id] == null ? 1e9 : +p[id]);
+  const idx = new Map(ids.map((id, i) => [id, i]));
+  return ids.slice().sort((a, b) => (rank(a) - rank(b)) || (ridNum(a) - ridNum(b)) || (idx.get(a) - idx.get(b)));
+}
+async function setHosts(hosts) {
+  await chrome.storage.local.set({ hosts, hostUpdated: Date.now() });
+  broadcast({ type: 'HOSTS', hosts });
+}
+async function addLog(level, msg) {
+  const r = await chrome.storage.local.get('logs');
+  const entry = { t: Date.now(), level, msg };
+  const logs = [entry].concat(r.logs || []).slice(0, 200);
+  await chrome.storage.local.set({ logs });
+  broadcast({ type: 'LOG', entry });
+}
+async function setProgress(p) {
+  await chrome.storage.local.set({ progress: p });
+  broadcast({ type: 'PROGRESS', progress: p });
+}
+async function isAborted() { return !!(await chrome.storage.local.get('abort')).abort; }
+
+/* ---------- 页面标签与请求桥 ---------- */
+let activeTab = null; // {tabId, created}
+
+async function ensureTab(force) {
+  if (!force && activeTab) {
+    try { await chrome.tabs.get(activeTab.tabId); return activeTab; } catch (e) { activeTab = null; }
+  }
+  const tabs = await chrome.tabs.query({ url: 'https://www.douyu.com/*' });
+  let tab = tabs.find(t => t.url && t.url.indexOf('/directory/myFollow') >= 0) || tabs[0];
+  let created = false;
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: FOLLOW_PAGE, active: false });
+    created = true;
+    for (let i = 0; i < 40; i++) {
+      await sleep(300);
+      try { if ((await chrome.tabs.get(tab.id)).status === 'complete') break; } catch (e) { break; }
+    }
+    await sleep(1200);
+  }
+  // 确保 content script 已注入（非 myFollow 标签需手动注入）
+  let ok = false, bridge = false;
+  try { const r = await chrome.tabs.sendMessage(tab.id, { type: 'DY_PING' }); ok = !!(r && r.ok); bridge = !!(r && r.bridge); } catch (e) {}
+  if (!ok) {
+    try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] }); } catch (e) {}
+    await sleep(900);
+    bridge = false;
+  }
+  if (!bridge) {
+    // 兜底：直接注入 MAIN world，绕过页面 CSP 限制
+    try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: ['page.js'] }); } catch (e) {}
+    await sleep(500);
+    try { const r = await chrome.tabs.sendMessage(tab.id, { type: 'DY_PING' }); bridge = !!(r && r.bridge); } catch (e) {}
+  }
+  activeTab = { tabId: tab.id, created, bridge };
+  return activeTab;
+}
+
+async function request(path, method, body, referrer) {
+  const url = path.indexOf('http') === 0 ? path : BASE + path;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ref = await ensureTab(attempt > 0);
+    try {
+      const res = await chrome.tabs.sendMessage(ref.tabId, {
+        type: 'DY_REQUEST', payload: { path: url, method: method || 'GET', body: body || null, referrer: referrer || null }
+      });
+      if (!res || !res.ok) throw new Error(res && res.error || '页面桥接无响应');
+      return res;
+    } catch (e) {
+      activeTab = null;
+      if (attempt === 1) throw new Error('无法与斗鱼页面通信：' + (e.message || e));
+    }
+  }
+}
+
+/* ---------- 数据解析 ---------- */
+function parseFollow(text) {
+  const j = jsonParse(text);
+  if (!j) return null;
+  if (!isOk(j)) throw new Error(msgOf(j) || '用户未登录或登录已过期');
+  let d = j.data;
+  if (typeof d === 'string') d = jsonParse(d);
+  if (!d || !Array.isArray(d.list)) return null;
+  return {
+    list: d.list,
+    pageCount: Math.max(1, +(d.pageCount || d.page_count || 1)),
+    nowPage: +(d.nowPage || d.now_page || 1)
+  };
+}
+/* ---------- 粉丝牌等级 ---------- */
+// 从任意对象里找粉丝牌等级（只认明确含 fans/badge/medal 的键，避免误取账号等级）
+function pickBadgeLevel(obj, depth) {
+  const d = depth || 0;
+  if (!obj || typeof obj !== 'object' || d > 2) return undefined;
+  const keys = ['fansLevel', 'fans_level', 'badgeLevel', 'badge_level', 'fansBadgeLevel',
+    'fans_badge_level', 'fanLevel', 'fan_level', 'badgeLv', 'fansLv', 'medalLevel', 'bl'];
+  for (const k of keys) {
+    const v = obj[k];
+    if (v == null) continue;
+    if (typeof v === 'object') { const n = pickBadgeLevel(v, d + 1); if (n != null) return n; continue; }
+    const n = +String(v).replace(/[^\d]/g, '');
+    if (Number.isFinite(n) && n > 0 && n <= 1000) return n;
+  }
+  // 常见嵌套容器
+  for (const k of ['badge', 'fans', 'fansBadge', 'fans_badge', 'medal', 'fansMedal', 'data', 'info']) {
+    if (obj[k] && typeof obj[k] === 'object') {
+      const n = pickBadgeLevel(obj[k], d + 1);
+      if (n != null) return n;
+    }
+  }
+  return undefined;
+}
+// 从粉丝牌列表页的 <tr> 块里找等级
+function pickBadgeAttr(block) {
+  const patterns = [
+    /data-fans-(?:level|lv)=["']?(\d{1,3})/i,
+    /data-(?:badge|medal)?[-_]?(?:level|lv)=["']?(\d{1,3})/i,
+    /(?:fans|badge|medal)[-_]?(?:level|lv)["'=:\s]{1,8}(\d{1,3})/i,
+    /\bLv\.?\s*(\d{1,3})\b/i,
+    /(\d{1,3})\s*级/
+  ];
+  for (const re of patterns) {
+    const m = re.exec(block);
+    if (m) { const n = +m[1]; if (n > 0 && n <= 1000) return n; }
+  }
+  return null;
+}
+function parseBadgeHtml(text) {
+  const src = String(text || '');
+  const out = { map: {}, found: src.indexOf('data-fans-room') >= 0, snippet: src.slice(0, 1500) };
+  if (!out.found) return out;
+  const re = /<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi;
+  let m;
+  while ((m = re.exec(src))) {
+    const rm = /data-fans-room=["']?(\d+)/i.exec(m[1]);
+    if (!rm) continue;
+    const lv = pickBadgeAttr(m[1] + m[2]);
+    if (lv != null) out.map[rm[1]] = lv;
+  }
+  return out;
+}
+async function updateBadgeLevels(map) {
+  const hosts = await getHosts();
+  let changed = false;
+  for (const h of hosts) {
+    const lv = map[h.rid];
+    if (lv != null && h.badgeLevel !== lv) { h.badgeLevel = lv; changed = true; }
+  }
+  if (changed) { await setHosts(hosts); broadcast({ type: 'HOSTS', hosts }); }
+  return changed;
+}
+async function refreshBadges(quiet) {
+  const r = await request(BADGE_API, 'GET', null, `${BASE}/member/cp/getFansBadgeList`);
+  const p = parseBadgeHtml(r.text);
+  const n = Object.keys(p.map).length;
+  if (n) {
+    await updateBadgeLevels(p.map);
+    if (!quiet) await addLog('ok', `粉丝牌等级已刷新，共 ${n} 个房间`);
+  } else if (!quiet) {
+    await addLog('warn', '未解析到粉丝牌等级，可在设置页点「粉丝牌诊断」查看原始页面');
+  }
+  return p;
+}
+
+function normalizeHost(it) {
+  const rid = String(it.room_id || it.rid || it.id || '');
+  if (!/^\d+$/.test(rid)) return null;
+  return {
+    rid,
+    nickname: it.nickname || it.owner || it.name || ('房间 ' + rid),
+    avatar: it.avatar_small || it.room_src || '',
+    roomName: it.room_name || '',
+    live: +(it.show_status !== undefined ? it.show_status : it.live_status) === 1,
+    badgeLevel: pickBadgeLevel(it)
+  };
+}
+function parseBackpack(text) {
+  const j = jsonParse(text);
+  if (!j || !isOk(j)) return { login: false, glow: 0, items: [], msg: (j && msgOf(j)) || '接口响应异常（可能非 JSON）' };
+  const d = j.data || {};
+  const list = Array.isArray(d.list) ? d.list : (Array.isArray(d.props) ? d.props : (Array.isArray(j.list) ? j.list : []));
+  const items = list.map(x => {
+    const id = String(x.id !== undefined ? x.id : (x.propId !== undefined ? x.propId : x.prop_id || ''));
+    const count = Math.max(0, +(x.count !== undefined ? x.count : (x.num !== undefined ? x.num : x.prop_count)) || 0);
+    return {
+      id,
+      name: x.name || x.propName || x.prop_name || ('礼物 ' + id),
+      count,
+      img: x.img || x.pic || x.icon || x.prop_img || '',
+      glow: +id === PROP_ID
+    };
+  }).filter(x => x.id);
+  const glow = items.find(x => x.glow);
+  return { login: true, glow: glow ? glow.count : 0, items };
+}
+
+async function mergeHosts(list, replace) {
+  const old = await getHosts();
+  const glowMap = new Map(old.map(h => [h.rid, h.glow]));
+  const map = new Map(replace ? [] : old.map(h => [h.rid, h]));
+  for (const it of list) {
+    const h = normalizeHost(it);
+    if (!h) continue;
+    const prev = map.get(h.rid);
+    h.glow = glowMap.has(h.rid) ? glowMap.get(h.rid) : (prev ? prev.glow : undefined);
+    // 关注列表接口不一定返回等级，未取到时保留已缓存的值
+    if (h.badgeLevel == null && prev && prev.badgeLevel != null) h.badgeLevel = prev.badgeLevel;
+    map.set(h.rid, Object.assign({}, prev, h));
+  }
+  const hosts = Array.from(map.values()).sort((a, b) => (ridNum(a.rid) - ridNum(b.rid)) || a.nickname.localeCompare(b.nickname, 'zh'));
+  await setHosts(hosts);
+  await chrome.storage.local.set({ login: true });
+  return hosts;
+}
+
+async function refreshFollow() {
+  let list = [];
+  for (let page = 1; page <= 30; page++) {
+    const r = await request(`${FOLLOW_API}?sort=0&cid1=0&page=${page}`);
+    const p = parseFollow(r.text);
+    if (!p) break;
+    list = list.concat(p.list);
+    if (page >= p.pageCount) break;
+    await sleep(200);
+  }
+  const hosts = await mergeHosts(list, true);
+  // 清理已取消关注主播的勾选 / 锁定 / 置顶
+  const cfg = await getCfg();
+  const exists = rid => hosts.some(h => h.rid === rid);
+  const clean = o => Object.fromEntries(Object.entries(o || {}).filter(([rid]) => exists(rid)));
+  const valid = clean(cfg.selected), locked = clean(cfg.locked), pinned = clean(cfg.pinned);
+  const hostGroups = clean(cfg.hostGroups), notes = clean(cfg.notes);
+  if (Object.keys(valid).length !== Object.keys(cfg.selected || {}).length ||
+      Object.keys(locked).length !== Object.keys(cfg.locked || {}).length ||
+      Object.keys(pinned).length !== Object.keys(cfg.pinned || {}).length ||
+      Object.keys(hostGroups).length !== Object.keys(cfg.hostGroups || {}).length ||
+      Object.keys(notes).length !== Object.keys(cfg.notes || {}).length) {
+    await saveCfg({ selected: valid, locked, pinned, hostGroups, notes });
+  }
+  if ((await getCfg()).refreshBadgeLevel !== false) {
+    try { await refreshBadges(true); } catch (e) { /* 等级刷新失败不影响关注列表 */ }
+  }
+  await addLog('info', `关注列表已刷新，共 ${hosts.length} 位主播`);
+  return hosts;
+}
+
+async function updateGlow(rid, glow) {
+  const hosts = await getHosts();
+  const i = hosts.findIndex(h => h.rid === rid);
+  if (i >= 0) { hosts[i].glow = glow; await setHosts(hosts); }
+}
+async function queryGlow(rid) {
+  const r = await request(`${BACKPACK_API}?rid=${rid}`, 'GET', null, `${BASE}/${rid}`);
+  return parseBackpack(r.text);
+}
+async function refreshGlow(rids) {
+  const hosts = await getHosts();
+  const targets = (rids && rids.length ? rids : hosts.map(h => h.rid));
+  let total = 0;
+  for (const rid of targets) {
+    try {
+      const b = await queryGlow(rid);
+      if (!b.login) {
+        if (/未登录|登陆|过期|token/i.test(b.msg || '')) await chrome.storage.local.set({ login: false });
+        throw new Error('背包接口：' + (b.msg || '登录态失效'));
+      }
+      total += b.glow;
+      await updateGlow(rid, b.glow);
+    } catch (e) { /* 单个失败继续 */ }
+    await sleep(250);
+  }
+  await addLog('info', `已查询 ${targets.length} 位主播的荧光棒，合计可用 ${total} 根（每人独立额度）`);
+  return getHosts();
+}
+
+/* ---------- 背包礼物 ---------- */
+async function cacheBackpack(rid, b) {
+  const data = { updated: Date.now(), items: b.items, glow: b.glow };
+  const r = await chrome.storage.local.get('backpacks');
+  const backpacks = r.backpacks || {};
+  backpacks[rid] = data;
+  await chrome.storage.local.set({ backpacks });
+  broadcast({ type: 'BACKPACK', rid, data });
+  return data;
+}
+async function refreshBackpack(rid, quiet) {
+  const b = await queryGlow(rid);
+  if (!b.login) {
+    if (/未登录|登陆|过期|token/i.test(b.msg || '')) await chrome.storage.local.set({ login: false });
+    throw new Error('背包接口：' + (b.msg || '登录态失效'));
+  }
+  const data = await cacheBackpack(rid, b);
+  await updateGlow(rid, b.glow);
+  if (!quiet) await addLog('info', `房间 ${rid} 背包已刷新：${b.items.length} 种礼物，荧光棒 ${b.glow} 根`);
+  return data;
+}
+async function refreshBackpacks(rids) {
+  const hosts = await getHosts();
+  const targets = (rids && rids.length ? rids : hosts.map(h => h.rid));
+  let ok = 0;
+  for (const rid of targets) {
+    try { await refreshBackpack(rid, true); ok++; } catch (e) { /* 单个失败继续 */ }
+    await sleep(250);
+  }
+  await addLog('info', `背包礼物批量刷新完成 ${ok}/${targets.length} 个房间`);
+  return (await chrome.storage.local.get('backpacks')).backpacks || {};
+}
+
+/* ---------- 赠送核心 ---------- */
+let running = false;
+
+async function runDonate(mode) {
+  if (running) return { error: '已有赠送任务在执行中' };
+  const cfg = await getCfg();
+  const selected = pinSort(cfg, Object.keys(cfg.selected || {}))
+    .map(rid => [rid, cfg.selected[rid]])
+    .filter(([, n]) => n === 'all' || +n > 0);
+  if (!selected.length) {
+    await addLog('warn', '未勾选任何主播');
+    await sysNotify('detail', '赠送未开始', '未勾选任何主播，请先勾选并填写数量');
+    return { error: '请先勾选主播并填写数量' };
+  }
+  if (mode === 'auto') {
+    const r = await chrome.storage.local.get('lastAutoDate');
+    if (r.lastAutoDate === today()) { await addLog('info', '今日已自动赠送，跳过'); return { skipped: true }; }
+  }
+
+  running = true;
+  await chrome.storage.local.set({ abort: false });
+  const hosts = await getHosts();
+  let done = 0, sent = 0, failed = 0, skipped = 0;
+  const total = selected.length;
+  await setProgress({ running: true, mode, done: 0, total, sent: 0, failed: 0, skipped: 0, msg: '开始执行' });
+  await addLog('info', `开始${mode === 'auto' ? '自动' : '手动'}赠送，共 ${total} 位主播${cfg.refreshBeforeDonate ? '（赠送前自动刷新背包礼物）' : ''}`);
+
+  try {
+    for (const [rid, wants] of selected) {
+      if (await isAborted()) { await addLog('warn', '已手动停止'); break; }
+      const host = hosts.find(h => h.rid === rid);
+      const name = (host && host.nickname) || rid;
+      await setProgress({ running: true, mode, done, total, sent, failed, skipped, msg: `处理 ${name}` });
+      try {
+        const b = await queryGlow(rid);
+        if (!b.login) throw new Error('背包接口：' + (b.msg || '登录态失效'));
+        await updateGlow(rid, b.glow);
+        // 赠送前刷新背包礼物：复用上面查额度的响应，不额外发请求
+        if (cfg.refreshBeforeDonate) await cacheBackpack(rid, b);
+        if (cfg.onlyWithBadge && b.glow <= 0) {
+          skipped++;
+          await addLog('warn', `${name}(${rid})：无可用荧光棒/无粉丝牌，跳过`);
+        } else {
+          const count = wants === 'all' ? b.glow : Math.min(+wants, b.glow);
+          if (count <= 0) {
+            skipped++;
+            await addLog('warn', `${name}(${rid})：荧光棒不足，跳过`);
+          } else {
+            const body = {
+              propId: String(PROP_ID),
+              propCount: String(count),
+              roomId: rid,
+              bizExt: '{"yzxq":{}}'
+            };
+            let ok = false, last = '';
+            for (let a = 0; a <= Math.max(0, +cfg.retry); a++) {
+              const r = await request(DONATE_API, 'POST', body, `${BASE}/${rid}`);
+              const j = jsonParse(r.text);
+              last = msgOf(j) || (r.text || '').slice(0, 120);
+              if (isOk(j) && !/失败|不足|非法|过期|错误|限制/i.test(last)) { ok = true; break; }
+              if (a < +cfg.retry) await sleep(800);
+            }
+            if (ok) {
+              sent += count;
+              await updateGlow(rid, Math.max(0, b.glow - count));
+              if (cfg.refreshBeforeDonate) {
+                await cacheBackpack(rid, {
+                  items: b.items.map(x => x.glow ? Object.assign({}, x, { count: Math.max(0, x.count - count) }) : x),
+                  glow: Math.max(0, b.glow - count)
+                });
+              }
+              await addLog('ok', `${name}(${rid})：成功赠送 ${count} 根荧光棒`);
+              await sysNotify('detail', `${name} 赠送成功`, `送出 ${count} 根荧光棒（房间 ${rid}）`);
+              // 每次赠送成功后刷新粉丝牌等级
+              if (cfg.refreshBadgeLevel !== false) {
+                try {
+                  const p = await refreshBadges(true);
+                  if (p.map[rid]) await addLog('info', `${name}(${rid})：粉丝牌等级 ${p.map[rid]} 级`);
+                } catch (e) { /* 等级刷新失败不影响赠送结果 */ }
+              }
+            } else {
+              failed++;
+              await addLog('error', `${name}(${rid})：赠送失败 - ${last}`);
+              await sysNotify('detail', `${name} 赠送失败`, `房间 ${rid}：${last}`);
+            }
+          }
+        }
+      } catch (e) {
+        failed++;
+        const why = e.message || String(e);
+        await addLog('error', `${name}(${rid})：异常 - ${why}`);
+        await sysNotify('detail', `${name} 赠送失败`, `房间 ${rid}：${why}`);
+      }
+      done++;
+      await setProgress({ running: true, mode, done, total, sent, failed, skipped, msg: `${name} 完成` });
+      await sleep(Math.max(300, +cfg.intervalMs || 1200));
+    }
+  } finally {
+    const cfg2 = await getCfg();
+    // 只有真正送出过才标记「今日已自动执行」，无荧光棒/全失败时允许后续再试
+    if (mode === 'auto') {
+      if (sent > 0) await chrome.storage.local.set({ lastAutoDate: today() });
+      else await addLog('warn', '未送出任何荧光棒（暂无额度或接口失败），今日稍后会再次尝试');
+    }
+    await setProgress({ running: false, mode, done, total, sent, failed, skipped, msg: '执行完毕' });
+    const summary = `执行完毕：成功 ${sent} 根，失败 ${failed} 位，跳过 ${skipped} 位`;
+    await addLog('info', summary);
+    await sysNotify('summary', failed ? '执行完毕（有失败）' : '执行完毕', summary);
+    if (activeTab && activeTab.created && cfg2.closeTabAfter) {
+      try { await chrome.tabs.remove(activeTab.tabId); } catch (e) {}
+      activeTab = null;
+    }
+    running = false;
+  }
+  return { done, sent, failed, skipped };
+}
+
+/* ---------- 定时任务 ---------- */
+async function scheduleAlarm() {
+  await chrome.alarms.clear(ALARM);
+  const cfg = await getCfg();
+  if (!cfg.autoEnabled) return;
+  const parts = (cfg.autoTime || '09:00').split(':');
+  const d = new Date();
+  d.setHours(+parts[0] || 0, +parts[1] || 0, 0, 0);
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+  await chrome.alarms.create(ALARM, { when: d.getTime(), periodInMinutes: 1440 });
+  await addLog('info', `自动赠送已开启，每日 ${cfg.autoTime} 执行`);
+}
+/* ---------- 自动检测（每天打开 Chrome / 打开关注页 / 每日定时） ---------- */
+async function canAutoCheck() {
+  const r = await chrome.storage.local.get('lastAutoCheck');
+  if (r.lastAutoCheck && Date.now() - r.lastAutoCheck < 30 * 60 * 1000) return false;
+  await chrome.storage.local.set({ lastAutoCheck: Date.now() });
+  return true;
+}
+async function closeTempTab() {
+  if (activeTab && activeTab.created) {
+    try { await chrome.tabs.remove(activeTab.tabId); } catch (e) {}
+    activeTab = null;
+  }
+}
+async function autoCheck(source, force) {
+  if (!force && !(await canAutoCheck())) return { skipped: '检测过于频繁（30 分钟内已检测）' };
+  const cfg = await getCfg();
+  const ids = pinSort(cfg, Object.keys(cfg.selected || {}).filter(rid => cfg.selected[rid] === 'all' || +cfg.selected[rid] > 0));
+  if (!ids.length) { await addLog('warn', `[${source}] 未勾选主播，跳过自动检测`); return { skipped: '未勾选主播' }; }
+  const r = await chrome.storage.local.get('lastAutoDate');
+  if (r.lastAutoDate === today()) return { skipped: '今日已自动赠送' };
+  // 开关开启：不在「无额度」时提前短路，直接走一次完整赠送流程。
+  // runDonate 会逐位查额度、写跳过/成功日志、更新进度，并在结束时输出
+  // 「执行完毕：成功 X 根，失败 X 位，跳过 X 位」，与手动一键的结果一致。
+  // 无额度时 count 为 0，不会发出任何送礼请求，只产生查询与日志。
+  if (cfg.runWhenNoGlow !== false) {
+    await addLog('info', `[${source}] 开始自动检测：执行一次完整赠送流程（无荧光棒也会执行并输出逐条结果）`);
+    const res = await runDonate('auto');
+    return { ran: true, res };
+  }
+  let available = 0;
+  for (const rid of ids) {
+    try {
+      const b = await queryGlow(rid);
+      if (!b.login) {
+        if (/未登录|登陆|过期|token/i.test(b.msg || '')) await chrome.storage.local.set({ login: false });
+        await addLog('warn', `[${source}] 背包接口异常：${b.msg || '登录态失效'}`);
+        break;
+      }
+      available += b.glow;
+      await updateGlow(rid, b.glow);
+    } catch (e) { /* 单个失败继续 */ }
+    await sleep(250);
+  }
+  if (available <= 0) {
+    await addLog('info', `[${source}] 检测完成：勾选主播暂无可用荧光棒，不赠送`);
+    await closeTempTab();
+    return { available: 0 };
+  }
+  await addLog('info', `[${source}] 检测到 ${available} 根可用荧光棒，按各主播设定数量分别赠送`);
+  return { available, res: await runDonate('auto') };
+}
+
+chrome.alarms.onAlarm.addListener(async a => {
+  if (a.name !== ALARM) return;
+  const cfg = await getCfg();
+  if (cfg.autoEnabled) await autoCheck('每日定时');
+});
+chrome.runtime.onInstalled.addListener(scheduleAlarm);
+chrome.runtime.onStartup.addListener(async () => {
+  await scheduleAlarm();
+  await sleep(6000); // 等登录态与页面环境就绪
+  const cfg = await getCfg();
+  if (cfg.autoOnStartup) await autoCheck('浏览器启动');
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if (info.status !== 'complete' || !tab.url || tab.url.indexOf('/directory/myFollow') < 0) return;
+  const cfg = await getCfg();
+  if (!cfg.autoEnabled || !cfg.autoOnPageOpen) return;
+  await autoCheck('打开关注页');
+});
+
+/* ---------- 消息路由 ---------- */
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  (async () => {
+    switch (msg && msg.type) {
+      case 'GET_STATE': {
+        const r = await chrome.storage.local.get(['cfg', 'hosts', 'logs', 'progress', 'lastAutoDate', 'lastAutoCheck', 'login', 'hostUpdated', 'backpacks']);
+        return { cfg: Object.assign({}, DEFAULT_CFG, r.cfg || {}), hosts: r.hosts || [], logs: r.logs || [], progress: r.progress || null, lastAutoDate: r.lastAutoDate, lastAutoCheck: r.lastAutoCheck, login: r.login, hostUpdated: r.hostUpdated, backpacks: r.backpacks || {} };
+      }
+      case 'SAVE_CFG': {
+        const cfg = await saveCfg(msg.patch || {});
+        if ('autoEnabled' in (msg.patch || {}) || 'autoTime' in (msg.patch || {})) await scheduleAlarm();
+        return { cfg };
+      }
+      case 'REFRESH_FOLLOW': return { hosts: await refreshFollow() };
+      case 'REFRESH_GLOW': {
+        if (!(await getHosts()).length) return { error: '关注列表为空，请先点「刷新关注」' };
+        return { hosts: await refreshGlow(msg.rids) };
+      }
+      case 'REFRESH_BACKPACK': return { data: await refreshBackpack(String(msg.rid || '')) };
+      case 'REFRESH_BACKPACKS': return { backpacks: await refreshBackpacks(msg.rids) };
+      case 'REFRESH_BADGES': return await refreshBadges(false);
+      case 'DIAGNOSE_BADGE': {
+        try {
+          const r = await request(BADGE_API, 'GET', null, `${BASE}/member/cp/getFansBadgeList`);
+          const p = parseBadgeHtml(r.text);
+          return { ok: true, size: (r.text || '').length, levels: p.map, found: p.found, snippet: p.snippet };
+        } catch (e) { return { ok: false, error: e.message || String(e) }; }
+      }
+      case 'TEST_STARTUP': return await autoCheck('手动测试', true);
+      case 'DIAGNOSE_BACKPACK': {
+        const rid = String(msg.rid || '');
+        if (!rid) return { error: '请先选择房间' };
+        try {
+          const r = await request(`${BACKPACK_API}?rid=${rid}`, 'GET', null, `${BASE}/${rid}`);
+          let parsed = null, err = null;
+          try { parsed = parseBackpack(r.text); } catch (e) { err = e.message; }
+          return {
+            ok: true,
+            raw: (r.text || '').slice(0, 500),
+            parsed: parsed ? { login: parsed.login, glow: parsed.glow, kinds: parsed.items.length, msg: parsed.msg || null } : null,
+            err
+          };
+        } catch (e) { return { ok: false, error: e.message || String(e) }; }
+      }
+      case 'DIAGNOSE': {
+        try {
+          const r = await request(`${FOLLOW_API}?sort=0&cid1=0&page=1`);
+          let parsed = null, err = null;
+          try { parsed = parseFollow(r.text); } catch (e) { err = e.message; }
+          return { ok: true, raw: (r.text || '').slice(0, 400), parsed: parsed ? { count: parsed.list.length, pageCount: parsed.pageCount } : null, err };
+        } catch (e) { return { ok: false, error: e.message || String(e) }; }
+      }
+      case 'RUN': return await runDonate(msg.mode || 'manual');
+      case 'STOP': await chrome.storage.local.set({ abort: true }); await addLog('warn', '已请求停止'); return { ok: true };
+      case 'CLEAR_LOGS': await chrome.storage.local.set({ logs: [] }); return { ok: true };
+      case 'TEST_NOTIFY': {
+        const cfg = await getCfg();
+        try {
+          await chrome.notifications.create('dy-ygb-test-' + Date.now(), {
+            type: 'basic',
+            iconUrl: chrome.runtime.getURL('icons/128.png'),
+            title: '斗鱼荧光棒 · 通知测试',
+            message: cfg.notifyEnabled === false
+              ? '系统通知总开关当前是关闭的，请在设置里开启'
+              : '系统通知已开启，赠送成功 / 失败与汇总会在这里提示',
+            priority: 0
+          });
+          return { ok: true, enabled: cfg.notifyEnabled !== false };
+        } catch (e) { return { error: e.message || String(e) }; }
+      }
+      case 'PAGE_FOLLOW_DATA': {
+        const p = parseFollow(msg.text);
+        if (p && p.list.length) { await mergeHosts(p.list); return { ok: true, count: p.list.length }; }
+        return { ok: false };
+      }
+      case 'OPEN_FOLLOW_PAGE': await chrome.tabs.create({ url: FOLLOW_PAGE }); return { ok: true };
+      default: return { ok: true };
+    }
+  })().then(r => sendResponse(r)).catch(e => sendResponse({ error: e.message || String(e) }));
+  return true;
+});
