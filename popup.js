@@ -215,7 +215,6 @@ function renderSettings() {
   $('#sAutoOnStartup').checked = !!c.autoOnStartup;
   $('#sAutoRetry').checked = c.autoRetryEnabled !== false;
   $('#sRunWhenNoGlow').checked = c.runWhenNoGlow !== false;
-  $('#sAutoClaim').checked = c.autoClaimEnabled !== false;
   $('#sLastClaim').textContent = state.lastClaimDate || '无';
   $('#sLastCheck').textContent = state.lastAutoCheck ? new Date(state.lastAutoCheck).toLocaleString('zh-CN', { hour12: false }) : '无';
   $('#sInterval').value = c.intervalMs;
@@ -504,7 +503,6 @@ const settingMap = {
   sAutoOnPageOpen: ['autoOnPageOpen', 'checked'], sAutoOnStartup: ['autoOnStartup', 'checked'],
   sAutoRetry: ['autoRetryEnabled', 'checked'],
   sRunWhenNoGlow: ['runWhenNoGlow', 'checked'],
-  sAutoClaim: ['autoClaimEnabled', 'checked'],
   sInterval: ['intervalMs', 'value', Number],
   sRetry: ['retry', 'value', Number], sOnlyBadge: ['onlyWithBadge', 'checked'],
   sDefaultCount: ['defaultCount', 'value', Number], sCloseTab: ['closeTabAfter', 'checked'],
@@ -530,26 +528,25 @@ $('#bpRoom').addEventListener('change', renderBackpack);
 $('#btnRefreshBackpack').addEventListener('click', e => busy(e.target, '进房并刷新…', async () => {
   const rid = $('#bpRoom').value;
   if (!rid) return { error: '请先刷新关注列表' };
-  const r = await send('REFRESH_BACKPACK', { rid, force: true });
+  const r = await send('REFRESH_BACKPACK', { rid });
   if (r.data) { state.backpacks[rid] = r.data; renderBackpack(); renderHosts(); }
   return r;
 }));
 $('#btnRefreshBackpacks').addEventListener('click', e => busy(e.target, '进房并刷新…', async () => {
   if (!state.hosts.length) return { error: '关注列表为空，请先点「刷新关注」' };
   const ids = Object.keys(state.cfg.selected || {});
-  const r = await send('REFRESH_BACKPACKS', { rids: ids.length ? ids : undefined, force: true });
+  const r = await send('REFRESH_BACKPACKS', { rids: ids.length ? ids : undefined });
   if (r.backpacks) { state.backpacks = r.backpacks; renderBackpack(); renderHosts(); }
   return r;
 }));
 
 $('#btnClaimGift').addEventListener('click', e => busy(e.target, '领取中…', async () => {
-  const r = await send('CLAIM_DAILY_GIFT', { force: true });
+  const r = await send('CLAIM_DAILY_GIFT');
   if (r && r.error) alert('领取失败：' + r.error);
   else if (r && r.rid) {
     alert(`已进入直播间 ${r.rid}（粉丝牌 ${r.badgeLevel == null ? '?' : r.badgeLevel} 级）触发每日礼包发放\n领取后背包：荧光棒 ${r.glow} 根 / ${r.kinds} 种礼物` +
       (r.glow > 0 ? '\n荧光棒已到账，可以正常赠送了' : '\n仍为空：请确认该账号有粉丝牌，或稍后再试'));
-    const b = await send('REFRESH_BACKPACK', { rid: r.rid });
-    if (b.data) { state.backpacks[r.rid] = b.data; renderBackpack(); renderHosts(); }
+    if (r.data) { state.backpacks[r.rid] = r.data; renderBackpack(); renderHosts(); }
   }
   return r;
 }));
@@ -635,6 +632,11 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.12', d: '2026-12-18', items: [
+    '取消 00:05 独立定时领取与启动补领，改为「每次流程前领取」：自动赠送、手动一键赠送、各类检测流程前都先进房领礼包',
+    '进房不再按天去重 / 冷却 / 每日次数上限，每次流程都真正进房一次（斗鱼礼包每日只发一次，重复进房不会重复领取）',
+    '「每次检测/赠送前进房领礼包」开关保留，可整体关闭该前置；设置页仅显示「上次进房领取」日期'
+  ] },
   { v: '0.8.11', d: '2026-12-18', items: [
     '新增每天 00:05 自动领取粉丝礼包：独立定时唤醒，无需打开插件或自动赠送开关；关机错过则启动 Chrome 时补领',
     '斗鱼没有 HTTP 领取接口，礼包由服务端在进房（WebSocket 登录）时发放，插件用后台标签页完成这一动作后自动关标签',
