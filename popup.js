@@ -537,6 +537,17 @@ $('#btnRefreshBackpacks').addEventListener('click', e => busy(e.target, '刷新�
   return r;
 }));
 
+$('#btnClaimGift').addEventListener('click', e => busy(e.target, '领取中…', async () => {
+  const r = await send('CLAIM_DAILY_GIFT', { force: true });
+  if (r && r.error) alert('领取失败：' + r.error);
+  else if (r && r.rid) {
+    alert(`已进入直播间 ${r.rid}（粉丝牌 ${r.badgeLevel == null ? '?' : r.badgeLevel} 级）触发每日礼包发放\n领取后背包：荧光棒 ${r.glow} 根 / ${r.kinds} 种礼物` +
+      (r.glow > 0 ? '\n荧光棒已到账，可以正常赠送了' : '\n仍为空：请确认该账号有粉丝牌，或稍后再试'));
+    const b = await send('REFRESH_BACKPACK', { rid: r.rid });
+    if (b.data) { state.backpacks[r.rid] = b.data; renderBackpack(); renderHosts(); }
+  }
+  return r;
+}));
 $('#btnTestStartup').addEventListener('click', e => busy(e.target, '检测中…', async () => {
   const r = await send('TEST_STARTUP');
   if (r && r.res) {
@@ -619,6 +630,11 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.9', d: '2026-12-18', items: [
+    '新增「领礼包」：自动进入粉丝牌等级最高的直播间，触发斗鱼每日粉丝礼包发放（0 点不会直接推送）',
+    '自动检测前也会每天触发一次领取；领取后立即回查背包并更新荧光棒数量',
+    '修复一直刷不出荧光棒的根本原因：此前只在关注页查接口，从未真正进房领取'
+  ] },
   { v: '0.8.8', d: '2026-12-18', items: [
     '新增「额度探针」：不依赖背包列表，直接向送礼接口尝试送 1 根，用返回码判断账号真实额度状态',
     '探针有二次确认，成功后自动刷新该房间背包；结果写入日志并展示完整原始响应'

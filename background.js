@@ -436,6 +436,39 @@ async function refreshBackpacks(rids) {
   return (await chrome.storage.local.get('backpacks')).backpacks || {};
 }
 
+/* ---------- 每日粉丝礼包领取 ----------
+   斗鱼规则：0 点不会直接推送荧光棒，需当天「进入任意一个有粉丝牌的直播间」才发放礼包，
+   且每日只发一次、按最高粉丝牌等级发放（斗鱼官方小助手 / 鱼吧萌新指南）。
+   插件此前只在关注页 / 后台标签里查接口，从未真正进房，因此背包一直为空。 */
+async function claimDailyGift(force) {
+  const cfg = await getCfg();
+  const hosts = await getHosts();
+  if (!hosts.length) return { error: '关注列表为空，请先刷新关注' };
+  const pool = hosts.slice().sort((a, b) => (+(b.badgeLevel || 0) - +(a.badgeLevel || 0)) || (ridNum(a.rid) - ridNum(b.rid)));
+  const top = pool[0];
+  const rid = top.rid;
+  const r = await chrome.storage.local.get('lastClaimDate');
+  if (!force && r.lastClaimDate === today()) return { skipped: '今日已触发领取', rid, glow: undefined };
+  let tab = null;
+  try {
+    tab = await chrome.tabs.create({ url: `${BASE}/${rid}`, active: false });
+    for (let i = 0; i < 40; i++) {
+      await sleep(300);
+      try { if ((await chrome.tabs.get(tab.id)).status === 'complete') break; } catch (e) { break; }
+    }
+    await sleep(4000); // 等页面进房逻辑上报、礼包发放到背包
+    await chrome.storage.local.set({ lastClaimDate: today() });
+    await addLog('ok', `[每日礼包] 已进入直播间 ${rid}（粉丝牌 ${top.badgeLevel || '?'} 级）触发发放`);
+  } finally {
+    if (tab) { try { await chrome.tabs.remove(tab.id); } catch (e) {} }
+  }
+  const b = await queryGlow(rid);
+  await updateGlow(rid, b.glow);
+  await cacheBackpack(rid, b);
+  await addLog(b.glow > 0 ? 'ok' : 'warn', `[每日礼包] 领取后查询：荧光棒 ${b.glow} 根，${b.items.length} 种礼物`);
+  return { rid, glow: b.glow, kinds: b.items.length, badgeLevel: top.badgeLevel };
+}
+
 /* ---------- 赠送核心 ---------- */
 let running = false;
 
@@ -591,6 +624,11 @@ async function closeTempTab() {
   }
 }
 async function autoCheck(source, force, quiet) {
+  // 先触发每日粉丝礼包发放（每天最多一次，进有粉丝牌的直播间才会到账）
+  try {
+    const c = await claimDailyGift(false);
+    if (c && c.glow > 0) await addLog('info', `[${source}] 每日礼包已到账 ${c.glow} 根`);
+  } catch (e) { /* 领取失败不影响后续检测 */ }
   // 用户设定的定时点与重试点必须执行，不能被通用 30 分钟节流静默跳过
   const scheduled = source === '每日定时' || source === '额度重试';
   if (!force && !scheduled && !(await canAutoCheck())) {
@@ -702,6 +740,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!(await getHosts()).length) return { error: '关注列表为空，请先点「刷新关注」' };
         return { hosts: await refreshGlow(msg.rids) };
       }
+      case 'CLAIM_DAILY_GIFT': return await claimDailyGift(!!msg.force);
       case 'REFRESH_BACKPACK': return { data: await refreshBackpack(String(msg.rid || '')) };
       case 'REFRESH_BACKPACKS': return { backpacks: await refreshBackpacks(msg.rids) };
       case 'REFRESH_BADGES': return await refreshBadges(false);
