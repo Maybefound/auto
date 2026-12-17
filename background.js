@@ -2,7 +2,9 @@
 const BASE = 'https://www.douyu.com';
 const FOLLOW_PAGE = BASE + '/directory/myFollow';
 const FOLLOW_API = '/wgapi/livenc/liveweb/follow/list';
-const BACKPACK_API = '/japi/prop/backpack/web/v1';
+// 斗鱼 2026 年把背包查询切到 v5，v1 旧接口仍可访问但常返回空 list；按顺序探测，命中即用
+const BACKPACK_APIS = ['/japi/prop/backpack/web/v5', '/japi/prop/backpack/web/v1'];
+const BACKPACK_API = BACKPACK_APIS[0];
 const DONATE_API = '/japi/prop/donate/mainsite/v1';
 const BADGE_API = '/member/cp/getFansBadgeList';
 const PROP_ID = 268;
@@ -263,24 +265,41 @@ function normalizeHost(it) {
     badgeLevel: pickBadgeLevel(it)
   };
 }
+// 在响应对象里找礼物数组（兼容 data.list / props / giftList / 直接数组等结构）
+function findPropList(o, depth) {
+  if (!o || typeof o !== 'object' || depth > 3) return null;
+  if (Array.isArray(o)) return o;
+  for (const k of ['list', 'props', 'propList', 'giftList', 'gifts', 'pkg', 'data']) {
+    if (Array.isArray(o[k])) return o[k];
+  }
+  for (const k of Object.keys(o)) {
+    const r = findPropList(o[k], depth + 1);
+    if (r) return r;
+  }
+  return null;
+}
 function parseBackpack(text) {
   const j = jsonParse(text);
-  if (!j || !isOk(j)) return { login: false, glow: 0, items: [], msg: (j && msgOf(j)) || '接口响应异常（可能非 JSON）' };
-  const d = j.data || {};
-  const list = Array.isArray(d.list) ? d.list : (Array.isArray(d.props) ? d.props : (Array.isArray(j.list) ? j.list : []));
+  if (!j || !isOk(j)) return { login: false, glow: 0, glowId: PROP_ID, items: [], msg: (j && msgOf(j)) || '接口响应异常（可能非 JSON）' };
+  let d = j.data || {};
+  if (typeof d === 'string') d = jsonParse(d) || {};
+  const list = findPropList(d, 0) || findPropList(j, 0) || [];
   const items = list.map(x => {
-    const id = String(x.id !== undefined ? x.id : (x.propId !== undefined ? x.propId : x.prop_id || ''));
-    const count = Math.max(0, +(x.count !== undefined ? x.count : (x.num !== undefined ? x.num : x.prop_count)) || 0);
+    if (!x || typeof x !== 'object') return null;
+    const id = String(x.id !== undefined ? x.id : (x.propId !== undefined ? x.propId : (x.gfid !== undefined ? x.gfid : x.prop_id || '')));
+    const count = Math.max(0, +(x.count !== undefined ? x.count : (x.num !== undefined ? x.num : (x.prop_count !== undefined ? x.prop_count : x.giftCount))) || 0);
+    const name = x.name || x.propName || x.prop_name || x.giftName || ('礼物 ' + id);
     return {
       id,
-      name: x.name || x.propName || x.prop_name || ('礼物 ' + id),
+      name,
       count,
-      img: x.img || x.pic || x.icon || x.prop_img || '',
-      glow: +id === PROP_ID
+      img: x.img || x.pic || x.icon || x.prop_img || x.giftPic || '',
+      // 兼容 id=268（旧 propId）与按名称识别（v5 可能改用新编号）
+      glow: +id === PROP_ID || /荧光棒/.test(String(name))
     };
-  }).filter(x => x.id);
+  }).filter(x => x && x.id);
   const glow = items.find(x => x.glow);
-  return { login: true, glow: glow ? glow.count : 0, items };
+  return { login: true, glow: glow ? glow.count : 0, glowId: glow ? glow.id : String(PROP_ID), items };
 }
 
 async function mergeHosts(list, replace) {
@@ -338,9 +357,25 @@ async function updateGlow(rid, glow) {
   const i = hosts.findIndex(h => h.rid === rid);
   if (i >= 0) { hosts[i].glow = glow; await setHosts(hosts); }
 }
+// 依次探测 v5 / v1：v5 命中额度即返回；v5 为空时再看 v1 是否有数据
 async function queryGlow(rid) {
-  const r = await request(`${BACKPACK_API}?rid=${rid}`, 'GET', null, `${BASE}/${rid}`);
-  return parseBackpack(r.text);
+  const tries = [];
+  let best = null;
+  for (const api of BACKPACK_APIS) {
+    let r;
+    try { r = await request(`${api}?rid=${rid}`, 'GET', null, `${BASE}/${rid}`); }
+    catch (e) { tries.push({ api, error: e.message || String(e) }); continue; }
+    const b = parseBackpack(r.text);
+    b.api = api;
+    b.raw = (r.text || '').slice(0, 600);
+    tries.push({ api, login: b.login, glow: b.glow, kinds: b.items.length, msg: b.msg || '' });
+    if (!best || (b.login && b.glow > (best.glow || 0)) || (!best.login && b.login)) best = b;
+    if (b.login && b.glow > 0) break;
+    await sleep(150);
+  }
+  best = best || { login: false, glow: 0, glowId: String(PROP_ID), items: [], msg: '背包接口无响应' };
+  best.tries = tries;
+  return best;
 }
 async function refreshGlow(rids) {
   const hosts = await getHosts();
@@ -364,7 +399,7 @@ async function refreshGlow(rids) {
 
 /* ---------- 背包礼物 ---------- */
 async function cacheBackpack(rid, b) {
-  const data = { updated: Date.now(), items: b.items, glow: b.glow };
+  const data = { updated: Date.now(), items: b.items, glow: b.glow, glowId: b.glowId || String(PROP_ID), api: b.api || '' };
   const r = await chrome.storage.local.get('backpacks');
   const backpacks = r.backpacks || {};
   backpacks[rid] = data;
@@ -380,7 +415,13 @@ async function refreshBackpack(rid, quiet) {
   }
   const data = await cacheBackpack(rid, b);
   await updateGlow(rid, b.glow);
-  if (!quiet) await addLog('info', `房间 ${rid} 背包已刷新：${b.items.length} 种礼物，荧光棒 ${b.glow} 根${b.items.length ? '' : '（接口正常，账号当前背包为空，荧光棒需当天发放/领取）'}`);
+  if (!quiet) {
+    const tip = b.items.length ? '' : '（接口正常，账号当前背包为空，荧光棒需当天发放/领取）';
+    const probe = (b.tries || []).map(t => `${t.api.split('/').pop()}:${t.error ? '请求失败' : (t.login ? t.glow + '根/' + t.kinds + '种' : '登录态异常')}`).join(' ');
+    await addLog(b.glow > 0 ? 'ok' : 'info',
+      `房间 ${rid} 背包已刷新：${b.items.length} 种礼物，荧光棒 ${b.glow} 根${tip}｜探测 ${probe}` +
+      (b.glow === 0 && b.raw ? `｜原始响应 ${String(b.raw).slice(0, 220).replace(/\s+/g, ' ')}` : ''));
+  }
   return data;
 }
 async function refreshBackpacks(rids) {
@@ -439,7 +480,7 @@ async function runDonate(mode) {
             await addLog('warn', `${name}(${rid})：荧光棒不足，跳过`);
           } else {
             const body = {
-              propId: String(PROP_ID),
+              propId: String(b.glowId || PROP_ID),
               propCount: String(count),
               roomId: rid,
               bizExt: '{"yzxq":{}}'
@@ -461,7 +502,7 @@ async function runDonate(mode) {
                   glow: Math.max(0, b.glow - count)
                 });
               }
-              await addLog('ok', `${name}(${rid})：成功赠送 ${count} 根荧光棒`);
+              await addLog('ok', `${name}(${rid})：成功赠送 ${count} 根荧光棒（propId ${b.glowId || PROP_ID}）`);
               await sysNotify('detail', `${name} 赠送成功`, `送出 ${count} 根荧光棒（房间 ${rid}）`);
               // 每次赠送成功后刷新粉丝牌等级
               if (cfg.refreshBadgeLevel !== false) {
@@ -675,17 +716,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'DIAGNOSE_BACKPACK': {
         const rid = String(msg.rid || '');
         if (!rid) return { error: '请先选择房间' };
-        try {
-          const r = await request(`${BACKPACK_API}?rid=${rid}`, 'GET', null, `${BASE}/${rid}`);
-          let parsed = null, err = null;
-          try { parsed = parseBackpack(r.text); } catch (e) { err = e.message; }
-          return {
-            ok: true,
-            raw: (r.text || '').slice(0, 1200),
-            parsed: parsed ? { login: parsed.login, glow: parsed.glow, kinds: parsed.items.length, msg: parsed.msg || null } : null,
-            err
-          };
-        } catch (e) { return { ok: false, error: e.message || String(e) }; }
+        const apis = [];
+        for (const api of BACKPACK_APIS) {
+          try {
+            const r = await request(`${api}?rid=${rid}`, 'GET', null, `${BASE}/${rid}`);
+            let parsed = null, err = null;
+            try { parsed = parseBackpack(r.text); } catch (e) { err = e.message; }
+            apis.push({
+              api,
+              raw: (r.text || '').slice(0, 1200),
+              parsed: parsed ? {
+                login: parsed.login, glow: parsed.glow, glowId: parsed.glowId,
+                kinds: parsed.items.length, items: parsed.items.slice(0, 12), msg: parsed.msg || null
+              } : null,
+              err
+            });
+          } catch (e) { apis.push({ api, error: e.message || String(e) }); }
+          await sleep(150);
+        }
+        return { ok: true, apis };
       }
       case 'DIAGNOSE': {
         try {

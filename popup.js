@@ -555,10 +555,16 @@ $('#btnDiagnoseBackpack').addEventListener('click', e => busy(e.target, '诊断�
   if (!rid) return { error: '请先刷新关注列表' };
   const r = await send('DIAGNOSE_BACKPACK', { rid });
   if (r && r.ok) {
-    const p = r.parsed;
-    alert('房间 ' + rid + ' 背包接口：\n' + (p
-      ? `登录态 ${p.login} · 荧光棒 ${p.glow} 根 · ${p.kinds} 种礼物${p.msg ? ' · ' + p.msg : ''}`
-      : '解析失败 ' + (r.err || '')) + '\n\n原始响应：\n' + r.raw);
+    const txt = (r.apis || []).map(a => {
+      if (a.error) return a.api + '\n请求失败：' + a.error;
+      const p = a.parsed;
+      const head = p
+        ? `登录态 ${p.login} · 荧光棒 ${p.glow} 根（ID ${p.glowId}）· ${p.kinds} 种礼物${p.msg ? ' · ' + p.msg : ''}`
+        : '解析失败 ' + (a.err || '');
+      const names = p && p.items && p.items.length ? '\n礼物：' + p.items.map(x => `${x.id}:${x.name}×${x.count}`).join('、') : '';
+      return a.api + '\n' + head + names + '\n原始响应：\n' + (a.raw || '');
+    }).join('\n\n────────\n\n');
+    alert('房间 ' + rid + ' 背包诊断（v5 为斗鱼当前接口）：\n\n' + txt);
   } else if (r && r.error) alert('请求失败：' + r.error);
   return r;
 }));
@@ -596,6 +602,11 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.6', d: '2026-12-18', items: [
+    '背包查询改用斗鱼当前 v5 接口，并保留 v1 兜底探测，修复一直刷不出荧光棒',
+    '荧光棒识别兼容新编号与字段结构，赠送时使用接口实际返回的道具 ID',
+    '背包刷新日志写入接口探测结果与空背包原始响应；诊断同时输出 v5 / v1 原始响应'
+  ] },
   { v: '0.8.5', d: '2026-12-18', items: [
     '修复定时到点不执行：每日定时与重试不再被 30 分钟通用节流静默跳过，到点即写日志并执行',
     '节流跳过时也会写一条可见日志；空背包刷新日志补充「接口正常，账号当前背包为空」提示',
