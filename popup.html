@@ -61,7 +61,7 @@
   </div>
   <div class="summary" id="bpSummary">选择房间后刷新</div>
   <div class="list" id="bpList"><div class="empty">点击「刷新背包礼物」查看该房间可送的背包礼物</div></div>
-  <div class="hint pad bp-note"><span>荧光棒需当天进入有粉丝牌的直播间才发放；自动探测 v5 / v1 接口，额度探针可直连送礼接口诊断。</span><button id="btnDiagnoseBackpack" class="btn ghost">诊断接口</button><button id="btnProbeDonate" class="btn ghost">额度探针</button></div>
+  <div class="hint pad bp-note"><span>刷新背包/赠送前会自动进入有粉丝牌的直播间领取当日荧光棒；自动探测 v5 / v1 接口，诊断与额度探针可排查异常。</span><button id="btnDiagnoseBackpack" class="btn ghost">诊断接口</button><button id="btnProbeDonate" class="btn ghost">额度探针</button></div>
 </section>
 
 <section id="tab-settings" class="tab">
@@ -80,6 +80,7 @@
     <label class="row"><span>失败重试次数</span><input type="number" id="sRetry" min="0" max="5" class="field"></label>
     <label class="row"><span>仅赠送有荧光棒/粉丝牌的主播</span><input type="checkbox" id="sOnlyBadge" class="switch"></label>
     <label class="row"><span>勾选时默认数量</span><input type="number" id="sDefaultCount" min="1" max="999" class="field"></label>
+    <label class="row"><span>刷新前先进入有粉丝牌的直播间<small>触发当日荧光棒礼包发放；自动流程每天一次，手动刷新会立即进房</small></span><input type="checkbox" id="sEnterRoomBeforeRefresh" class="switch"></label>
     <label class="row"><span>赠送前自动刷新背包礼物<small>复用查额度的响应写入背包缓存，不额外发请求</small></span><input type="checkbox" id="sRefreshBeforeDonate" class="switch"></label>
     <label class="row"><span>自动创建的标签页执行后关闭</span><input type="checkbox" id="sCloseTab" class="switch"></label>
     <div class="group-title">界面</div>

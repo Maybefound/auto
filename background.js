@@ -24,6 +24,7 @@ const DEFAULT_CFG = {
   onlyWithBadge: true,
   closeTabAfter: true,
   refreshBeforeDonate: true, // 赠送前把查额度的响应同步进背包礼物缓存
+  enterRoomBeforeRefresh: true, // 查询额度/刷新背包前先进入有粉丝牌的直播间触发当日发放
   refreshBadgeLevel: true,   // 赠送成功后刷新粉丝牌等级
   uiScale: 0,               // 0 = 按屏幕分辨率自动；否则 0.8~1.4 手动缩放
   defaultCount: 1,
@@ -440,15 +441,20 @@ async function refreshBackpacks(rids) {
    斗鱼规则：0 点不会直接推送荧光棒，需当天「进入任意一个有粉丝牌的直播间」才发放礼包，
    且每日只发一次、按最高粉丝牌等级发放（斗鱼官方小助手 / 鱼吧萌新指南）。
    插件此前只在关注页 / 后台标签里查接口，从未真正进房，因此背包一直为空。 */
-async function claimDailyGift(force) {
-  const cfg = await getCfg();
+async function pickBadgeRoom() {
   const hosts = await getHosts();
-  if (!hosts.length) return { error: '关注列表为空，请先刷新关注' };
-  const pool = hosts.slice().sort((a, b) => (+(b.badgeLevel || 0) - +(a.badgeLevel || 0)) || (ridNum(a.rid) - ridNum(b.rid)));
-  const top = pool[0];
+  if (!hosts.length) return null;
+  // 优先粉丝牌等级最高的房间（礼包按最高等级发放），等级未知时按房间号升序兜底
+  return hosts.slice().sort((a, b) => (+(b.badgeLevel || 0) - +(a.badgeLevel || 0)) || (ridNum(a.rid) - ridNum(b.rid)))[0];
+}
+/* 纯进房动作：打开后台标签 → 等页面进房逻辑上报 → 关标签。
+   按日期去重，避免自动检测/重试/多次刷新反复开标签；force 用于用户主动操作。 */
+async function enterBadgeRoom(force) {
+  const top = await pickBadgeRoom();
+  if (!top) return { error: '关注列表为空，请先刷新关注' };
   const rid = top.rid;
   const r = await chrome.storage.local.get('lastClaimDate');
-  if (!force && r.lastClaimDate === today()) return { skipped: '今日已触发领取', rid, glow: undefined };
+  if (!force && r.lastClaimDate === today()) return { skipped: '今日已进房触发领取', rid };
   let tab = null;
   try {
     tab = await chrome.tabs.create({ url: `${BASE}/${rid}`, active: false });
@@ -462,11 +468,24 @@ async function claimDailyGift(force) {
   } finally {
     if (tab) { try { await chrome.tabs.remove(tab.id); } catch (e) {} }
   }
+  return { rid, entered: true, badgeLevel: top.badgeLevel };
+}
+/* 所有「查额度 / 刷新背包 / 赠送」流程的统一前置：先领当日礼包再查，避免查到空背包 */
+async function prepareBeforeRefresh(force) {
+  const cfg = await getCfg();
+  if (cfg.enterRoomBeforeRefresh === false) return { skipped: '已关闭进房前置' };
+  try { return await enterBadgeRoom(!!force); }
+  catch (e) { await addLog('warn', `[每日礼包] 进房失败（不影响后续刷新）：${e.message || e}`); return { error: e.message || String(e) }; }
+}
+async function claimDailyGift(force) {
+  const e = await enterBadgeRoom(!!force);
+  if (e.error) return e;
+  const rid = e.rid;
   const b = await queryGlow(rid);
   await updateGlow(rid, b.glow);
   await cacheBackpack(rid, b);
-  await addLog(b.glow > 0 ? 'ok' : 'warn', `[每日礼包] 领取后查询：荧光棒 ${b.glow} 根，${b.items.length} 种礼物`);
-  return { rid, glow: b.glow, kinds: b.items.length, badgeLevel: top.badgeLevel };
+  await addLog(b.glow > 0 ? 'ok' : 'warn', `[每日礼包] ${e.skipped ? '今日已进房，' : '进房后'}查询：荧光棒 ${b.glow} 根，${b.items.length} 种礼物`);
+  return { rid, glow: b.glow, kinds: b.items.length, badgeLevel: e.badgeLevel };
 }
 
 /* ---------- 赠送核心 ---------- */
@@ -492,6 +511,8 @@ async function runDonate(mode) {
   await addLog('info', `开始${mode === 'auto' ? '自动' : '手动'}赠送，共 ${total} 位主播${cfg.refreshBeforeDonate ? '（赠送前自动刷新背包礼物）' : ''}`);
 
   try {
+    // 查询额度前先进入有粉丝牌的直播间触发当日礼包发放（按日期去重）
+    await prepareBeforeRefresh(false);
     for (const [rid, wants] of selected) {
       if (await isAborted()) { await addLog('warn', '已手动停止'); break; }
       const host = hosts.find(h => h.rid === rid);
@@ -624,11 +645,8 @@ async function closeTempTab() {
   }
 }
 async function autoCheck(source, force, quiet) {
-  // 先触发每日粉丝礼包发放（每天最多一次，进有粉丝牌的直播间才会到账）
-  try {
-    const c = await claimDailyGift(false);
-    if (c && c.glow > 0) await addLog('info', `[${source}] 每日礼包已到账 ${c.glow} 根`);
-  } catch (e) { /* 领取失败不影响后续检测 */ }
+  // 先进入有粉丝牌的直播间触发当日礼包发放（每天最多一次），再查额度
+  await prepareBeforeRefresh(false);
   // 用户设定的定时点与重试点必须执行，不能被通用 30 分钟节流静默跳过
   const scheduled = source === '每日定时' || source === '额度重试';
   if (!force && !scheduled && !(await canAutoCheck())) {
@@ -738,11 +756,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'REFRESH_FOLLOW': return { hosts: await refreshFollow() };
       case 'REFRESH_GLOW': {
         if (!(await getHosts()).length) return { error: '关注列表为空，请先点「刷新关注」' };
-        return { hosts: await refreshGlow(msg.rids) };
+        const p = await prepareBeforeRefresh(!!msg.force);
+        return { entered: p, hosts: await refreshGlow(msg.rids) };
       }
       case 'CLAIM_DAILY_GIFT': return await claimDailyGift(!!msg.force);
-      case 'REFRESH_BACKPACK': return { data: await refreshBackpack(String(msg.rid || '')) };
-      case 'REFRESH_BACKPACKS': return { backpacks: await refreshBackpacks(msg.rids) };
+      case 'REFRESH_BACKPACK': {
+        const p = await prepareBeforeRefresh(!!msg.force);
+        return { entered: p, data: await refreshBackpack(String(msg.rid || '')) };
+      }
+      case 'REFRESH_BACKPACKS': {
+        const p = await prepareBeforeRefresh(!!msg.force);
+        return { entered: p, backpacks: await refreshBackpacks(msg.rids) };
+      }
       case 'REFRESH_BADGES': return await refreshBadges(false);
       case 'DIAGNOSE_BADGE': {
         try {

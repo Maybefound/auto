@@ -222,6 +222,7 @@ function renderSettings() {
   $('#sDefaultCount').value = c.defaultCount;
   $('#sCloseTab').checked = !!c.closeTabAfter;
   $('#sRefreshBeforeDonate').checked = !!c.refreshBeforeDonate;
+  $('#sEnterRoomBeforeRefresh').checked = c.enterRoomBeforeRefresh !== false;
   $('#sRefreshBadge').checked = c.refreshBadgeLevel !== false;
   $('#sUiScale').value = c.uiScale || 0;
   $('#sUiScaleHint').textContent = `自动值 ${autoScale().toFixed(2)} · 0 = 自动，可手动 0.8～1.4`;
@@ -505,6 +506,7 @@ const settingMap = {
   sRetry: ['retry', 'value', Number], sOnlyBadge: ['onlyWithBadge', 'checked'],
   sDefaultCount: ['defaultCount', 'value', Number], sCloseTab: ['closeTabAfter', 'checked'],
   sRefreshBeforeDonate: ['refreshBeforeDonate', 'checked'],
+  sEnterRoomBeforeRefresh: ['enterRoomBeforeRefresh', 'checked'],
   sRefreshBadge: ['refreshBadgeLevel', 'checked'],
   sNotifyEnabled: ['notifyEnabled', 'checked'],
   sNotifyDetail: ['notifyDetail', 'checked'],
@@ -522,17 +524,17 @@ Object.entries(settingMap).forEach(([id, [key, prop, cast]]) => {
   });
 });
 $('#bpRoom').addEventListener('change', renderBackpack);
-$('#btnRefreshBackpack').addEventListener('click', e => busy(e.target, '刷新中…', async () => {
+$('#btnRefreshBackpack').addEventListener('click', e => busy(e.target, '进房并刷新…', async () => {
   const rid = $('#bpRoom').value;
   if (!rid) return { error: '请先刷新关注列表' };
-  const r = await send('REFRESH_BACKPACK', { rid });
+  const r = await send('REFRESH_BACKPACK', { rid, force: true });
   if (r.data) { state.backpacks[rid] = r.data; renderBackpack(); renderHosts(); }
   return r;
 }));
-$('#btnRefreshBackpacks').addEventListener('click', e => busy(e.target, '刷新中…', async () => {
+$('#btnRefreshBackpacks').addEventListener('click', e => busy(e.target, '进房并刷新…', async () => {
   if (!state.hosts.length) return { error: '关注列表为空，请先点「刷新关注」' };
   const ids = Object.keys(state.cfg.selected || {});
-  const r = await send('REFRESH_BACKPACKS', { rids: ids.length ? ids : undefined });
+  const r = await send('REFRESH_BACKPACKS', { rids: ids.length ? ids : undefined, force: true });
   if (r.backpacks) { state.backpacks = r.backpacks; renderBackpack(); renderHosts(); }
   return r;
 }));
@@ -630,6 +632,11 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.10', d: '2026-12-18', items: [
+    '把「进入有粉丝牌的直播间领礼包」并入刷新流程：刷新背包礼物 / 刷新全部 / 查荧光棒 / 一键赠送 / 自动检测前统一先进房再查询',
+    '自动流程按日期去重（每天只进房一次），手动刷新则立即进房；设置页新增开关可关闭该前置',
+    '不再需要手动点「领礼包」；该按钮保留为强制进房入口，进房标签自动关闭'
+  ] },
   { v: '0.8.9', d: '2026-12-18', items: [
     '新增「领礼包」：自动进入粉丝牌等级最高的直播间，触发斗鱼每日粉丝礼包发放（0 点不会直接推送）',
     '自动检测前也会每天触发一次领取；领取后立即回查背包并更新荧光棒数量',
