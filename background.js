@@ -380,7 +380,7 @@ async function refreshBackpack(rid, quiet) {
   }
   const data = await cacheBackpack(rid, b);
   await updateGlow(rid, b.glow);
-  if (!quiet) await addLog('info', `房间 ${rid} 背包已刷新：${b.items.length} 种礼物，荧光棒 ${b.glow} 根`);
+  if (!quiet) await addLog('info', `房间 ${rid} 背包已刷新：${b.items.length} 种礼物，荧光棒 ${b.glow} 根${b.items.length ? '' : '（接口正常，账号当前背包为空，荧光棒需当天发放/领取）'}`);
   return data;
 }
 async function refreshBackpacks(rids) {
@@ -550,7 +550,13 @@ async function closeTempTab() {
   }
 }
 async function autoCheck(source, force, quiet) {
-  if (!force && !(await canAutoCheck())) return { skipped: '检测过于频繁（30 分钟内已检测）' };
+  // 用户设定的定时点与重试点必须执行，不能被通用 30 分钟节流静默跳过
+  const scheduled = source === '每日定时' || source === '额度重试';
+  if (!force && !scheduled && !(await canAutoCheck())) {
+    await addLog('info', `[${source}] 30 分钟内已检测，跳过`);
+    return { skipped: '检测过于频繁（30 分钟内已检测）' };
+  }
+  if (scheduled) await chrome.storage.local.set({ lastAutoCheck: Date.now() });
   const cfg = await getCfg();
   const ids = pinSort(cfg, Object.keys(cfg.selected || {}).filter(rid => cfg.selected[rid] === 'all' || +cfg.selected[rid] > 0));
   if (!ids.length) { await addLog('warn', `[${source}] 未勾选主播，跳过自动检测`); return { skipped: '未勾选主播' }; }
@@ -610,7 +616,11 @@ async function autoCheck(source, force, quiet) {
 chrome.alarms.onAlarm.addListener(async a => {
   const cfg = await getCfg();
   if (a.name === ALARM) {
-    if (cfg.autoEnabled) { await scheduleRetry(); await autoCheck('每日定时'); }
+    if (cfg.autoEnabled) {
+      await addLog('info', '[每日定时] 定时到点，开始自动检测');
+      await scheduleRetry();
+      await autoCheck('每日定时');
+    }
     return;
   }
   if (a.name === ALARM_RETRY) {
@@ -671,7 +681,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           try { parsed = parseBackpack(r.text); } catch (e) { err = e.message; }
           return {
             ok: true,
-            raw: (r.text || '').slice(0, 500),
+            raw: (r.text || '').slice(0, 1200),
             parsed: parsed ? { login: parsed.login, glow: parsed.glow, kinds: parsed.items.length, msg: parsed.msg || null } : null,
             err
           };
