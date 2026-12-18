@@ -661,28 +661,29 @@ function cmpVer(a, b) {
   return 0;
 }
 async function fetchLatestVersion() {
-  let lastErr = null;
-  // 源 1：raw 文件，直接就是 manifest JSON
-  try {
-    const r = await fetch(UPDATE_RAW, { cache: 'no-store' });
-    if (r.ok) {
+  // 两个源都试：Contents API 实时，raw 走 CDN 可能缓存旧版本；取版本号最高的那个，避免漏报
+  const got = [], errs = [];
+  const sources = [
+    { name: 'api', kind: 'api', url: UPDATE_API },
+    { name: 'raw', kind: 'raw', url: UPDATE_RAW + '?t=' + Date.now() } // 时间戳绕开 CDN 缓存
+  ];
+  for (const s of sources) {
+    try {
+      const r = await fetch(s.url, {
+        cache: 'no-store',
+        headers: s.kind === 'api' ? { Accept: 'application/vnd.github+json' } : {}
+      });
+      if (!r.ok) { errs.push(`${s.name} HTTP ${r.status}`); continue; }
       const j = await r.json();
-      if (j && j.version) return { version: String(j.version), from: 'raw' };
-    }
-    lastErr = 'raw HTTP ' + r.status;
-  } catch (e) { lastErr = 'raw ' + (e.message || e); }
-  // 源 2：GitHub Contents API（content 为 base64）
-  try {
-    const r = await fetch(UPDATE_API, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
-    if (r.ok) {
-      const j = await r.json();
-      const txt = j && j.content ? atob(String(j.content).replace(/\s/g, '')) : '';
-      const m = jsonParse(txt);
-      if (m && m.version) return { version: String(m.version), from: 'api' };
-    }
-    lastErr = 'api HTTP ' + r.status;
-  } catch (e) { lastErr = 'api ' + (e.message || e); }
-  throw new Error(lastErr || '未知错误');
+      const m = s.kind === 'api'
+        ? jsonParse(j && j.content ? atob(String(j.content).replace(/\s/g, '')) : '')
+        : j;
+      if (m && m.version) got.push({ version: String(m.version), from: s.name });
+      else errs.push(`${s.name} 无 version 字段`);
+    } catch (e) { errs.push(`${s.name} ${e.message || e}`); }
+  }
+  if (!got.length) throw new Error(errs.join('; ') || '未知错误');
+  return got.reduce((a, b) => cmpVer(b.version, a.version) > 0 ? b : a);
 }
 async function checkUpdate(force) {
   const cfg = await getCfg();

@@ -675,7 +675,7 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
   { v: '0.8.17', d: '2026-12-18', items: [
-    '新增自动检查更新：每 12 小时比对 GitHub 仓库 main 分支的 manifest.json 版本号（raw 优先、Contents API 兜底）',
+    '新增自动检查更新：每 12 小时比对 GitHub 仓库 main 分支的 manifest.json 版本号（Contents API + raw 双源，取较高版本，规避 raw CDN 缓存旧版导致漏报）',
     '发现新版本时发一条系统通知（每个版本只提醒一次），版本号旁显示「有新版本」标记，版本日志页顶部出现下载横幅',
     '设置页新增「更新检测」分组：自动检查开关、当前状态（上次检查时间）与「立即检查」按钮；点通知或横幅可下载最新 zip',
     '说明：解压加载的扩展无法自动替换自身文件，需下载 zip 解压覆盖原目录后到 chrome://extensions 点刷新；不写本地文件、不需要任何凭据'
