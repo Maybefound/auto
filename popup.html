@@ -100,11 +100,15 @@
     <label class="row"><span>任务结束发汇总通知<small>成功根数、成功明细、失败与跳过位数、双倍位数</small></span><input type="checkbox" id="sNotifySummary" class="switch"></label>
     <label class="row"><span>检测到双倍亲密度活动时通知<small>按直播间标题识别，每天最多提醒一次；标题变化需点「刷新关注」更新</small></span><input type="checkbox" id="sNotifyDouble" class="switch"></label>
     <div class="row"><span>通知测试<small>检查系统通知是否正常弹出</small></span><button id="btnTestNotify" class="btn ghost">发一条测试通知</button></div>
+    <div class="group-title">更新检测</div>
+    <label class="row"><span>自动检查新版本<small>每 12 小时比对一次 GitHub 仓库版本号，发现新版发系统通知</small></span><input type="checkbox" id="sAutoCheckUpdate" class="switch"></label>
+    <div class="row"><span>当前状态<small id="sUpdateInfo">未检查</small></span><button id="btnCheckUpdate" class="btn ghost">立即检查</button></div>
+    <div class="about compact">解压加载的扩展无法自动替换自身文件。发现新版本后在版本日志页点「下载最新 zip」，解压覆盖原插件目录，再到 chrome://extensions 点刷新即可。</div>
     <div class="group-title">关于</div>
     <div class="about">仅调用斗鱼网页自身接口，使用你账号背包里已有的荧光棒（propId=268），不产生任何消费。请理性使用，避免高频操作。</div>
     <button id="btnOpenFollow" class="btn ghost wide">打开斗鱼关注页</button>
     <div class="foot-meta">
-      <div class="meta-line">斗鱼荧光棒一键赠送 <a class="version-link" id="appVersion" href="#" title="点击查看版本更新日志">v0.8.5</a> · 制作人 <a class="author-link" id="rewardLink" href="#" title="赞赏作者">寂剧</a></div>
+      <div class="meta-line">斗鱼荧光棒一键赠送 <a class="version-link" id="appVersion" href="#" title="点击查看版本更新日志">v0.8.5</a><span id="updateFlag" class="update-flag" hidden>有新版本</span> · 制作人 <a class="author-link" id="rewardLink" href="#" title="赞赏作者">寂剧</a></div>
       <div class="foot-links">
         <a class="meta-link" id="feedbackLink" href="https://wj.qq.com/s2/29111191/eqh3" target="_blank" rel="noopener" title="填写使用体验调查问卷">反馈建议 · 调查问卷</a>
       </div>
@@ -162,6 +166,7 @@
   <div class="subview-bar"><button class="back-btn" data-close>‹ 返回</button><span>版本更新日志</span></div>
   <div class="cl-body">
     <div class="cl-repo">项目 GitHub 地址 <a class="cl-link" id="repoLink" href="https://github.com/Maybefound/auto" target="_blank" rel="noopener" title="在浏览器打开项目仓库">github.com/Maybefound/auto</a></div>
+    <div id="updateBanner" class="update-banner" hidden></div>
     <div id="changelogList"></div>
   </div>
 </div>

@@ -18,7 +18,7 @@ applyScale(0);
 /* 版本号直接取 manifest，升级后无需手改 HTML */
 try { $('#appVersion').textContent = 'v' + chrome.runtime.getManifest().version; } catch (e) {}
 
-let state = { cfg: null, hosts: [], logs: [], progress: null, lastAutoDate: null, lastAutoCheck: null, login: undefined, hostUpdated: null, backpacks: {} };
+let state = { cfg: null, hosts: [], logs: [], progress: null, lastAutoDate: null, lastAutoCheck: null, login: undefined, hostUpdated: null, backpacks: {}, updateInfo: null };
 let activeTab = 'hosts';
 let renderTimer = null;
 let groupFilter = '__all__';   // '__all__' | '__none__' | 分组名
@@ -236,7 +236,32 @@ function renderSettings() {
   $('#sNotifyFailOnly').checked = c.notifyFailOnly !== false;
   $('#sNotifySummary').checked = c.notifySummary !== false;
   $('#sNotifyDouble').checked = !!c.notifyDouble;
+  $('#sAutoCheckUpdate').checked = c.autoCheckUpdate !== false;
   $('#sGroupInfo').textContent = groupCountText();
+  renderUpdateInfo();
+}
+
+/* ---------- 更新检测展示 ---------- */
+function renderUpdateInfo() {
+  const u = state.updateInfo;
+  const el = $('#sUpdateInfo');
+  if (el) {
+    el.textContent = !u ? '未检查'
+      : `${u.hasUpdate ? `发现新版本 v${u.latest}` : '已是最新'} · 上次检查 ${new Date(u.checkedAt).toLocaleString('zh-CN', { hour12: false })}`;
+  }
+  const flag = $('#updateFlag');
+  if (flag) flag.hidden = !(u && u.hasUpdate);
+  renderUpdateBanner();
+}
+function renderUpdateBanner() {
+  const b = $('#updateBanner');
+  if (!b) return;
+  const u = state.updateInfo;
+  if (!u || !u.hasUpdate) { b.hidden = true; b.innerHTML = ''; return; }
+  b.hidden = false;
+  b.innerHTML = `<span>有新版本 <b>v${esc(u.latest)}</b>（当前 v${esc(u.current)}）</span>` +
+    `<a class="cl-link" href="${esc(u.zip || '')}" target="_blank" rel="noopener">下载最新 zip</a>` +
+    `<a class="cl-link" href="${esc(u.repo || '')}" target="_blank" rel="noopener">查看仓库</a>`;
 }
 
 /* ---------- 事件 ---------- */
@@ -523,6 +548,7 @@ const settingMap = {
   sNotifyFailOnly: ['notifyFailOnly', 'checked'],
   sNotifySummary: ['notifySummary', 'checked'],
   sNotifyDouble: ['notifyDouble', 'checked'],
+  sAutoCheckUpdate: ['autoCheckUpdate', 'checked'],
   sUiScale: ['uiScale', 'value', Number]
 };
 Object.entries(settingMap).forEach(([id, [key, prop, cast]]) => {
@@ -535,6 +561,13 @@ Object.entries(settingMap).forEach(([id, [key, prop, cast]]) => {
     renderMode(); renderHint();
   });
 });
+$('#btnCheckUpdate').addEventListener('click', e => busy(e.target, '检查中…', async () => {
+  const r = await send('CHECK_UPDATE');
+  if (r && r.info) { state.updateInfo = r.info; renderUpdateInfo(); }
+  if (r && r.info && r.info.hasUpdate) alert(`发现新版本 v${r.info.latest}（当前 v${r.info.current}）\n可在版本更新日志页下载最新 zip。`);
+  else if (r && !r.error && !r.skipped) alert(`已是最新版本 v${chrome.runtime.getManifest().version}`);
+  return r;
+}));
 $('#bpRoom').addEventListener('change', renderBackpack);
 $('#btnRefreshBackpack').addEventListener('click', e => busy(e.target, '进房并刷新…', async () => {
   const rid = $('#bpRoom').value;
@@ -641,6 +674,12 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
 /* ---------- 版本更新日志 ----------
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.17', d: '2026-12-18', items: [
+    '新增自动检查更新：每 12 小时比对 GitHub 仓库 main 分支的 manifest.json 版本号（raw 优先、Contents API 兜底）',
+    '发现新版本时发一条系统通知（每个版本只提醒一次），版本号旁显示「有新版本」标记，版本日志页顶部出现下载横幅',
+    '设置页新增「更新检测」分组：自动检查开关、当前状态（上次检查时间）与「立即检查」按钮；点通知或横幅可下载最新 zip',
+    '说明：解压加载的扩展无法自动替换自身文件，需下载 zip 解压覆盖原目录后到 chrome://extensions 点刷新；不写本地文件、不需要任何凭据'
+  ] },
   { v: '0.8.16', d: '2026-12-18', items: [
     '区分「额度已用完」与「额度未到账」：成功赠送（手动或自动）后回查背包，若已无荧光棒则停止当日 30 分钟重复检测',
     '仅从未送出 / 额度未到账时继续重试；背包仍有余额时保留重试继续送完，避免刷屏式重复进房与检测',
@@ -855,6 +894,7 @@ chrome.runtime.onMessage.addListener(m => {
   else if (m.type === 'LOG') { state.logs = [m.entry].concat(state.logs).slice(0, 200); if (activeTab === 'logs') renderLogs(); }
   else if (m.type === 'HOSTS') { state.hosts = m.hosts; scheduleHostsRender(); }
   else if (m.type === 'BACKPACK') { state.backpacks[m.rid] = m.data; if (activeTab === 'backpack') renderBackpack(); }
+  else if (m.type === 'UPDATE_INFO') { state.updateInfo = m.info; renderUpdateInfo(); }
 });
 
 (async () => {

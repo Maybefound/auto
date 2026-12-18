@@ -10,7 +10,14 @@ const BADGE_API = '/member/cp/getFansBadgeList';
 const PROP_ID = 268;
 const ALARM = 'dy-ygb-auto';
 const ALARM_RETRY = 'dy-ygb-auto-retry';
+const ALARM_UPDATE = 'dy-ygb-update-check';
 const RETRY_MIN = 30;      // 额度未到账时的自动重试间隔（分钟）
+// 更新检测：直接读 GitHub 仓库 main 分支的 manifest.json 作为版本源，无需额外版本文件
+const UPDATE_RAW = 'https://raw.githubusercontent.com/Maybefound/auto/main/manifest.json';
+const UPDATE_API = 'https://api.github.com/repos/Maybefound/auto/contents/manifest.json';
+const UPDATE_ZIP = 'https://github.com/Maybefound/auto/archive/refs/heads/main.zip';
+const UPDATE_REPO = 'https://github.com/Maybefound/auto';
+const UPDATE_INTERVAL_H = 12; // 每 12 小时自动检查一次
 
 const DEFAULT_CFG = {
   autoEnabled: false,
@@ -32,6 +39,7 @@ const DEFAULT_CFG = {
   notifyFailOnly: true,     // 有失败时单独发一条通知（成功不再逐条弹）
   notifySummary: true,      // 任务结束发汇总通知（含成功明细）
   notifyDouble: false,      // 检测到双倍亲密度活动时额外发一条通知（每天最多一次）
+  autoCheckUpdate: true,    // 定时比对 GitHub 上的版本号，发现新版发通知并在插件内提示
   selected: {}, // rid -> 数量（'all' 全部荧光棒；'rest' 剩余全部荧光棒，强制最后送）
   locked: {},   // rid -> true，锁定后数量不受全选/清空影响
   pinned: {},   // rid -> 置顶序号（越小越靠前，同时决定赠送优先顺序）
@@ -58,13 +66,13 @@ function broadcast(m) { chrome.runtime.sendMessage(m).catch(() => {}); }
 
 /* ---------- 系统通知 ---------- */
 // kind: 'summary' 任务汇总（含成功明细）/ 'fail' 单个失败 / 'notice' 其它一次性提示
-async function sysNotify(kind, title, message) {
+async function sysNotify(kind, title, message, fixedId) {
   try {
     const cfg = await getCfg();
     if (cfg.notifyEnabled === false) return;
     if (kind === 'summary' && cfg.notifySummary === false) return;
     if (kind === 'fail' && cfg.notifyFailOnly === false) return;
-    const id = `dy-ygb-${kind}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const id = fixedId || `dy-ygb-${kind}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     await chrome.notifications.create(id, {
       type: 'basic',
       iconUrl: chrome.runtime.getURL('icons/128.png'),
@@ -639,6 +647,90 @@ async function runDonate(mode) {
   return { done, sent, failed, skipped };
 }
 
+/* ---------- 版本更新检测 ----------
+   解压加载的扩展无法自动替换自身文件，这里只做「检测 + 通知 + 引导」：
+   读取 GitHub 仓库 main 分支的 manifest.json 比对版本号，发现新版发系统通知、
+   在插件内显示提示，并提供最新 zip 下载链接，由用户解压覆盖后刷新扩展。 */
+function cmpVer(a, b) {
+  const x = String(a || '').split('.').map(n => parseInt(n, 10) || 0);
+  const y = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+async function fetchLatestVersion() {
+  let lastErr = null;
+  // 源 1：raw 文件，直接就是 manifest JSON
+  try {
+    const r = await fetch(UPDATE_RAW, { cache: 'no-store' });
+    if (r.ok) {
+      const j = await r.json();
+      if (j && j.version) return { version: String(j.version), from: 'raw' };
+    }
+    lastErr = 'raw HTTP ' + r.status;
+  } catch (e) { lastErr = 'raw ' + (e.message || e); }
+  // 源 2：GitHub Contents API（content 为 base64）
+  try {
+    const r = await fetch(UPDATE_API, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
+    if (r.ok) {
+      const j = await r.json();
+      const txt = j && j.content ? atob(String(j.content).replace(/\s/g, '')) : '';
+      const m = jsonParse(txt);
+      if (m && m.version) return { version: String(m.version), from: 'api' };
+    }
+    lastErr = 'api HTTP ' + r.status;
+  } catch (e) { lastErr = 'api ' + (e.message || e); }
+  throw new Error(lastErr || '未知错误');
+}
+async function checkUpdate(force) {
+  const cfg = await getCfg();
+  if (!force && cfg.autoCheckUpdate === false) return { skipped: '已关闭自动检查更新' };
+  const s = await chrome.storage.local.get(['updateInfo', 'lastUpdateCheck']);
+  if (!force && s.lastUpdateCheck && Date.now() - s.lastUpdateCheck < UPDATE_INTERVAL_H * 3600 * 1000) {
+    return { skipped: `${UPDATE_INTERVAL_H} 小时内已检查`, info: s.updateInfo || null };
+  }
+  await chrome.storage.local.set({ lastUpdateCheck: Date.now() });
+  const cur = chrome.runtime.getManifest().version;
+  let got;
+  try { got = await fetchLatestVersion(); }
+  catch (e) {
+    await addLog('warn', `[检查更新] 获取远端版本失败：${e.message || e}`);
+    return { error: e.message || String(e) };
+  }
+  const info = {
+    latest: got.version, current: cur, hasUpdate: cmpVer(got.version, cur) > 0,
+    checkedAt: Date.now(), from: got.from, zip: UPDATE_ZIP, repo: UPDATE_REPO
+  };
+  await chrome.storage.local.set({ updateInfo: info });
+  broadcast({ type: 'UPDATE_INFO', info });
+  if (info.hasUpdate) {
+    await addLog('ok', `[检查更新] 发现新版本 v${info.latest}（当前 v${cur}），来源 ${info.from}`);
+    const n = await chrome.storage.local.get('updateNotified');
+    if (n.updateNotified !== info.latest) {
+      await sysNotify('notice', `发现新版本 v${info.latest}`,
+        `当前 v${cur}。点本通知下载最新 zip，解压覆盖插件目录后在 chrome://extensions 点刷新。`, 'dy-ygb-update');
+      await chrome.storage.local.set({ updateNotified: info.latest });
+    }
+  } else {
+    await addLog('info', `[检查更新] 已是最新版本 v${cur}（远端 v${info.latest}）`);
+  }
+  return { info };
+}
+async function scheduleUpdateAlarm() {
+  await chrome.alarms.clear(ALARM_UPDATE);
+  const cfg = await getCfg();
+  if (cfg.autoCheckUpdate === false) return;
+  await chrome.alarms.create(ALARM_UPDATE, {
+    when: Date.now() + 60000,
+    periodInMinutes: 60 * UPDATE_INTERVAL_H
+  });
+}
+chrome.notifications.onClicked.addListener(id => {
+  if (id === 'dy-ygb-update') chrome.tabs.create({ url: UPDATE_ZIP });
+});
+
 /* ---------- 定时任务 ---------- */
 async function scheduleAlarm() {
   await chrome.alarms.clear(ALARM);
@@ -754,6 +846,7 @@ async function autoCheck(source, force, quiet) {
 
 chrome.alarms.onAlarm.addListener(async a => {
   const cfg = await getCfg();
+  if (a.name === ALARM_UPDATE) { await checkUpdate(false); return; }
   if (a.name === ALARM) {
     if (cfg.autoEnabled) {
       await addLog('info', '[每日定时] 定时到点，开始自动检测');
@@ -770,9 +863,13 @@ chrome.alarms.onAlarm.addListener(async a => {
     await autoCheck('额度重试', false, true);
   }
 });
-chrome.runtime.onInstalled.addListener(scheduleAlarm);
+chrome.runtime.onInstalled.addListener(async () => {
+  await scheduleAlarm();
+  await scheduleUpdateAlarm();
+});
 chrome.runtime.onStartup.addListener(async () => {
   await scheduleAlarm();
+  await scheduleUpdateAlarm();
   await sleep(6000); // 等登录态与页面环境就绪
   const cfg = await getCfg();
   if (cfg.autoOnStartup) await autoCheck('浏览器启动');
@@ -790,12 +887,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     switch (msg && msg.type) {
       case 'GET_STATE': {
-        const r = await chrome.storage.local.get(['cfg', 'hosts', 'logs', 'progress', 'lastAutoDate', 'lastAutoCheck', 'lastClaimDate', 'login', 'hostUpdated', 'backpacks']);
-        return { cfg: Object.assign({}, DEFAULT_CFG, r.cfg || {}), hosts: r.hosts || [], logs: r.logs || [], progress: r.progress || null, lastAutoDate: r.lastAutoDate, lastAutoCheck: r.lastAutoCheck, lastClaimDate: r.lastClaimDate, login: r.login, hostUpdated: r.hostUpdated, backpacks: r.backpacks || {} };
+        const r = await chrome.storage.local.get(['cfg', 'hosts', 'logs', 'progress', 'lastAutoDate', 'lastAutoCheck', 'lastClaimDate', 'login', 'hostUpdated', 'backpacks', 'updateInfo']);
+        return { cfg: Object.assign({}, DEFAULT_CFG, r.cfg || {}), hosts: r.hosts || [], logs: r.logs || [], progress: r.progress || null, lastAutoDate: r.lastAutoDate, lastAutoCheck: r.lastAutoCheck, lastClaimDate: r.lastClaimDate, login: r.login, hostUpdated: r.hostUpdated, backpacks: r.backpacks || {}, updateInfo: r.updateInfo || null };
       }
       case 'SAVE_CFG': {
         const cfg = await saveCfg(msg.patch || {});
         if ('autoEnabled' in (msg.patch || {}) || 'autoTime' in (msg.patch || {}) || 'autoRetryEnabled' in (msg.patch || {})) await scheduleAlarm();
+        if ('autoCheckUpdate' in (msg.patch || {})) await scheduleUpdateAlarm();
         return { cfg };
       }
       case 'REFRESH_FOLLOW': return { hosts: await refreshFollow() };
@@ -900,6 +998,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { ok: false };
       }
       case 'OPEN_FOLLOW_PAGE': await chrome.tabs.create({ url: FOLLOW_PAGE }); return { ok: true };
+      case 'CHECK_UPDATE': return await checkUpdate(true);
       default: return { ok: true };
     }
   })().then(r => sendResponse(r)).catch(e => sendResponse({ error: e.message || String(e) }));
