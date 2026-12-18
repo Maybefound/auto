@@ -605,15 +605,23 @@ async function runDonate(mode) {
     }
   } finally {
     const cfg2 = await getCfg();
-    // 只有真正送出过才标记「今日已自动执行」，无荧光棒/全失败时允许后续再试
-    if (mode === 'auto') {
-      if (sent > 0) {
-        await chrome.storage.local.set({ lastAutoDate: today(), lastAutoSentAt: Date.now() });
-        await stopRetry();
+    if (sent > 0) {
+      if (mode === 'auto') await chrome.storage.local.set({ lastAutoDate: today(), lastAutoSentAt: Date.now() });
+      // 手动 / 自动成功都算：回查背包，区分「额度已用完」与「还有余额」
+      let rest = null;
+      try {
+        const b = await queryGlow(selected[0][0]);
+        if (b.login) rest = b.glow;
+      } catch (e) { /* 查询失败按未知处理，保守保留重试 */ }
+      if (rest === 0) {
+        await markSentStopRetry();
       } else {
-        await addLog('warn', `未送出任何荧光棒，${RETRY_MIN} 分钟后自动重试（额度到账即送）`);
+        await addLog('info', `[重试控制] 已成功赠送，背包${rest == null ? '状态未知（查询失败）' : `仍有 ${rest} 根`}，保留 ${RETRY_MIN} 分钟重试继续送出`);
         if (cfg2.autoRetryEnabled !== false) await scheduleRetry();
       }
+    } else if (mode === 'auto') {
+      await addLog('warn', `未送出任何荧光棒，${RETRY_MIN} 分钟后自动重试（额度到账即送）`);
+      if (cfg2.autoRetryEnabled !== false) await scheduleRetry();
     }
     await setProgress({ running: false, mode, done, total, sent, failed, skipped, msg: '执行完毕' });
     const summary = `执行完毕：成功 ${sent} 根，失败 ${failed} 位，跳过 ${skipped} 位`;
@@ -644,17 +652,27 @@ async function scheduleAlarm() {
   await scheduleRetry();
   await addLog('info', `自动赠送已开启，每日 ${cfg.autoTime} 执行，额度未到账时每 ${RETRY_MIN} 分钟重试`);
 }
-/* 额度未到账时的短周期重试：直到真正送出过为止，不再限制每天一次 */
+/* 额度未到账时的短周期重试：直到真正送出过且背包已空为止，不限制「一天只能送一次」 */
 async function scheduleRetry() {
   await chrome.alarms.clear(ALARM_RETRY);
   const cfg = await getCfg();
   if (!cfg.autoEnabled || cfg.autoRetryEnabled === false) return;
+  // 当日已成功赠送且背包已空：不再启动 30 分钟重复检测
+  const s = await chrome.storage.local.get('lastSentDate');
+  if (s.lastSentDate === today()) return;
   await chrome.alarms.create(ALARM_RETRY, {
     when: Date.now() + RETRY_MIN * 60000 + 10000,
     periodInMinutes: RETRY_MIN
   });
 }
 async function stopRetry() { await chrome.alarms.clear(ALARM_RETRY); }
+/* 成功送出且背包已空：锁定当日状态并停止重复检测。
+   额度再次到账时仍会由每日定时 / 打开关注页 / 启动检测触发自动赠送（autoCheck 不按天去重）。 */
+async function markSentStopRetry() {
+  await chrome.storage.local.set({ lastSentDate: today(), lastSentAt: Date.now() });
+  await stopRetry();
+  await addLog('info', `[重试控制] 今日已成功赠送且背包无荧光棒，停止 ${RETRY_MIN} 分钟重复检测；额度再次到账仍会在定时/页面检测时自动送出`);
+}
 /* ---------- 自动检测（每天打开 Chrome / 打开关注页 / 每日定时） ---------- */
 async function canAutoCheck() {
   const r = await chrome.storage.local.get('lastAutoCheck');
@@ -746,6 +764,9 @@ chrome.alarms.onAlarm.addListener(async a => {
   }
   if (a.name === ALARM_RETRY) {
     if (!cfg.autoEnabled || cfg.autoRetryEnabled === false) { await stopRetry(); return; }
+    // 当日已成功送出且背包已空，残留 alarm 直接停掉，不再重复检测
+    const s = await chrome.storage.local.get('lastSentDate');
+    if (s.lastSentDate === today()) { await stopRetry(); return; }
     await autoCheck('额度重试', false, true);
   }
 });
