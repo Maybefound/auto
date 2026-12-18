@@ -106,7 +106,8 @@ function summaryData() {
 function renderSummary() {
   const s = summaryData();
   const p = Object.keys(state.cfg.pinned || {}).length;
-  $('#summary').textContent = `已选 ${s.count} 位 · 预计 ${s.expect} 根${s.unknown ? '（含全部/剩余额度 ' + s.unknown + ' 位）' : ''}${p ? ' · 已置顶 ' + p + ' 位' : ''}`;
+  const dbl = state.hosts.filter(h => h.double).length;
+  $('#summary').textContent = `已选 ${s.count} 位 · 预计 ${s.expect} 根${s.unknown ? '（含全部/剩余额度 ' + s.unknown + ' 位）' : ''}${p ? ' · 已置顶 ' + p + ' 位' : ''}${dbl ? ' · 双倍 ' + dbl + ' 位' : ''}`;
   const btn = $('#btnUnpinAll');
   btn.hidden = !p;
   btn.textContent = `取消全部置顶 (${p})`;
@@ -145,7 +146,7 @@ function renderHosts() {
       <input type="checkbox" class="hcheck" ${on ? 'checked' : ''}>
       ${avatar}
       <div class="hinfo">
-        <div class="hname" title="${esc(h.nickname)}${note ? ' · ' + esc(note) : ''}"><span class="hname-txt">${esc(h.nickname)}</span>${h.badgeLevel != null ? `<span class="badge-lv" title="粉丝牌等级">牌${+h.badgeLevel}级</span>` : ''}${g ? `<span class="group-tag" title="分组：${esc(g)}">${esc(g)}</span>` : ''}${note ? `<span class="note-txt" title="备注：${esc(note)}">${esc(note)}</span>` : ''}</div>
+        <div class="hname" title="${esc(h.nickname)}${note ? ' · ' + esc(note) : ''}"><span class="hname-txt">${esc(h.nickname)}</span>${h.double ? '<span class="dbl-tag" title="直播间标题标注双倍亲密度活动（刷新关注可更新）">双倍</span>' : ''}${h.badgeLevel != null ? `<span class="badge-lv" title="粉丝牌等级">牌${+h.badgeLevel}级</span>` : ''}${g ? `<span class="group-tag" title="分组：${esc(g)}">${esc(g)}</span>` : ''}${note ? `<span class="note-txt" title="备注：${esc(note)}">${esc(note)}</span>` : ''}</div>
         <div class="hmeta"><span class="hmeta-txt"><i class="dot ${h.live ? 'live' : ''}"></i>${h.live ? '直播中' : '未开播'} · ${h.rid}<span class="glow">${h.glow == null ? '' : '棒 ' + h.glow}</span></span><span class="mini-link bp-link" data-rid="${h.rid}">背包</span><span class="mini-link lock-link ${locked[h.rid] ? 'on' : ''}" data-rid="${h.rid}">${locked[h.rid] ? '已锁定' : '锁定'}</span><span class="mini-link pin-link ${isPin ? 'on' : ''}" data-rid="${h.rid}" title="${isPin ? '取消置顶' : '置顶到列表顶部（并优先赠送）'}">${isPin ? '取消顶' : '置顶'}</span><span class="mini-link edit-link" data-rid="${h.rid}" title="设置分组与备注">编辑</span></div>
       </div>
       <div class="hright">
@@ -234,6 +235,7 @@ function renderSettings() {
   $('#sNotifyEnabled').checked = c.notifyEnabled !== false;
   $('#sNotifyFailOnly').checked = c.notifyFailOnly !== false;
   $('#sNotifySummary').checked = c.notifySummary !== false;
+  $('#sNotifyDouble').checked = !!c.notifyDouble;
   $('#sGroupInfo').textContent = groupCountText();
 }
 
@@ -520,6 +522,7 @@ const settingMap = {
   sNotifyEnabled: ['notifyEnabled', 'checked'],
   sNotifyFailOnly: ['notifyFailOnly', 'checked'],
   sNotifySummary: ['notifySummary', 'checked'],
+  sNotifyDouble: ['notifyDouble', 'checked'],
   sUiScale: ['uiScale', 'value', Number]
 };
 Object.entries(settingMap).forEach(([id, [key, prop, cast]]) => {
@@ -640,6 +643,12 @@ $('#rewardLink').addEventListener('click', e => { e.preventDefault(); showSubVie
    第三位「小小版本」用于小改动 / 修订，不推进小版本。
    每次发版在数组最前面追加一条即可，版本号链接会自动打开本页。 */
 const CHANGELOG = [
+  { v: '0.8.15', d: '2026-12-18', items: [
+    '新增双倍亲密度活动检测：按关注列表返回的直播间标题（room_name）识别「双倍亲密度 / 双倍亲密 / 双倍上限 / 双倍卡」等关键词，零额外请求',
+    '命中的主播在主播行显示「双倍」标记，汇总行显示双倍位数，执行日志列出房间号，任务汇总通知附带双倍位数',
+    '设置页新增「检测到双倍亲密度活动时通知」开关（默认关，开启后每天最多提醒一次）；标题变化需点「刷新关注」更新',
+    '说明：斗鱼无统一的活动查询接口，全站活动 / 钻粉自带 / 特定礼物加成不一定写进标题，可能漏检'
+  ] },
   { v: '0.8.14', d: '2026-12-18', items: [
     '数量新增「余量」选项：前面主播按设定数量送完后，把背包剩余全部荧光棒送给该主播',
     '设为「余量」的主播强制排到赠送顺序最后，不受置顶影响；多个「余量」按原相对顺序，第一个拿到剩余额度',

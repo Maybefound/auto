@@ -31,6 +31,7 @@ const DEFAULT_CFG = {
   notifyEnabled: true,      // 系统通知总开关
   notifyFailOnly: true,     // 有失败时单独发一条通知（成功不再逐条弹）
   notifySummary: true,      // 任务结束发汇总通知（含成功明细）
+  notifyDouble: false,      // 检测到双倍亲密度活动时额外发一条通知（每天最多一次）
   selected: {}, // rid -> 数量（'all' 全部荧光棒；'rest' 剩余全部荧光棒，强制最后送）
   locked: {},   // rid -> true，锁定后数量不受全选/清空影响
   pinned: {},   // rid -> 置顶序号（越小越靠前，同时决定赠送优先顺序）
@@ -254,6 +255,12 @@ async function refreshBadges(quiet) {
   return p;
 }
 
+/* 斗鱼没有公开「当前是否双倍亲密度」的统一接口：全站活动、主播开双倍卡、钻粉自带、
+   特定礼物加成都是服务端结算时计算。可观测信号是主播开卡时普遍把活动写进直播间标题
+   （关注列表 room_name 字段），例如「双倍亲密度」「双倍亲密」「双倍上限」。零额外请求。 */
+const DOUBLE_RE = /双倍\s*亲密|亲密(?:度)?\s*双倍|(?:双倍|2倍|两倍)\s*上限|双倍卡|双倍\s*buff/i;
+function doubleIntimacy(roomName) { return DOUBLE_RE.test(String(roomName || '')); }
+
 function normalizeHost(it) {
   const rid = String(it.room_id || it.rid || it.id || '');
   if (!/^\d+$/.test(rid)) return null;
@@ -262,6 +269,7 @@ function normalizeHost(it) {
     nickname: it.nickname || it.owner || it.name || ('房间 ' + rid),
     avatar: it.avatar_small || it.room_src || '',
     roomName: it.room_name || '',
+    double: doubleIntimacy(it.room_name),
     live: +(it.show_status !== undefined ? it.show_status : it.live_status) === 1,
     badgeLevel: pickBadgeLevel(it)
   };
@@ -511,6 +519,18 @@ async function runDonate(mode) {
   await setProgress({ running: true, mode, done: 0, total, sent: 0, failed: 0, skipped: 0, msg: '开始执行' });
   const restCount = selected.filter(([, n]) => n === 'rest').length;
   await addLog('info', `开始${mode === 'auto' ? '自动' : '手动'}赠送，共 ${total} 位主播${cfg.refreshBeforeDonate ? '（赠送前自动刷新背包礼物）' : ''}${restCount ? `（${restCount} 位设为「剩余全部」，排最后送）` : ''}`);
+  const doubles = hosts.filter(h => h.double && selected.some(([rid]) => rid === h.rid));
+  if (doubles.length) {
+    const names = doubles.slice(0, 8).map(h => `${h.nickname}(${h.rid})`).join('、');
+    await addLog('ok', `[双倍亲密度] ${doubles.length} 位主播房间标题标注双倍活动：${names}${doubles.length > 8 ? '…' : ''}`);
+    if (cfg.notifyDouble) {
+      const s = await chrome.storage.local.get('lastDoubleNotifyDate');
+      if (s.lastDoubleNotifyDate !== today()) {
+        await chrome.storage.local.set({ lastDoubleNotifyDate: today() });
+        await sysNotify('notice', '双倍亲密度活动', `${doubles.length} 位关注主播已开启：${names}（依据直播间标题识别）`);
+      }
+    }
+  }
 
   try {
     for (const [rid, wants] of selected) {
@@ -599,7 +619,9 @@ async function runDonate(mode) {
     const summary = `执行完毕：成功 ${sent} 根，失败 ${failed} 位，跳过 ${skipped} 位`;
     await addLog('info', summary);
     const detail = okList.length ? `\n成功明细：${okList.join('、')}` : '';
-    await sysNotify('summary', failed ? '执行完毕（有失败）' : '执行完毕', summary + detail);
+    const dblCount = hosts.filter(h => h.double).length;
+    const dblLine = dblCount ? `\n双倍亲密度：${dblCount} 位（标题识别）` : '';
+    await sysNotify('summary', failed ? '执行完毕（有失败）' : '执行完毕', summary + detail + dblLine);
     if (activeTab && activeTab.created && cfg2.closeTabAfter) {
       try { await chrome.tabs.remove(activeTab.tabId); } catch (e) {}
       activeTab = null;
